@@ -15,4 +15,4 @@ pages_build_output_dir = "public"
 [[d1_databases]]
 binding = "DB"
 database_name = "volvo-inventory"
-database_id = "00000000-0000-0000-0000-000000000000"
+database_id = "f31b62a1-a760-4b97-9903-2329b5b2cedf"
