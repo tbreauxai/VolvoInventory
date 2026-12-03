@@ -1,4 +1,4 @@
-const CACHE_NAME = 'volvo-inventory-v1';
+const CACHE_NAME = 'volvo-inventory-v2';
 const SHELL_ASSETS = [
   '/',
   '/dashboard.html',
