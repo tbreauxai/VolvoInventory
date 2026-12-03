@@ -20,6 +20,8 @@
     "pretest": "node scripts/make-icons.js",
     "d1:push": "node scripts/push-d1.js",
     "test": "node --test test/api.test.js test/d1.test.js test/diff.test.js test/extract.test.js test/extension.test.js test/http.test.js test/inventory.test.js test/prune.test.js test/sweep.test.js",
+    "sync:architecture": "node scripts/sync-architecture.mjs",
+    "sync:watch": "node scripts/sync-architecture.mjs --watch",
     "icons": "node scripts/make-icons.js"
   },
   "dependencies": {

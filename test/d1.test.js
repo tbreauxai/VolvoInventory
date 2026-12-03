@@ -324,17 +324,41 @@ test('GET /api/health reports the last poll and D1 counts', async () => {
   }
 });
 
-test('POST /api/sweep explains that a static deployment cannot sweep', async () => {
+test('POST /api/sweep starts a D1 sweep, rejects concurrent runs, and rejects GET', async () => {
   const fixture = createFixture();
   try {
+    let scheduled = null;
     const post = await sweepRoute({
+      request: new Request('https://dash.test/api/sweep', { method: 'POST' }),
+      env: {
+        ...fixture.env,
+        __fetchImpl: async () => new Response('Not found', { status: 404 }),
+      },
+      waitUntil: (promise) => {
+        scheduled = promise;
+      },
+    });
+    assert.equal(post.status, 202);
+    const body = await post.json();
+    assert.equal(body.ok, true);
+    assert.equal(body.started, true);
+    assert.ok(body.pollId > 0);
+
+    // While running, health reports scheduler.running = true and a second POST returns 409.
+    const healthDuring = await healthRoute({
+      request: new Request('https://dash.test/api/health'),
+      env: fixture.env,
+    });
+    const healthBody = await healthDuring.json();
+    assert.equal(healthBody.scheduler?.running, true);
+
+    const conflict = await sweepRoute({
       request: new Request('https://dash.test/api/sweep', { method: 'POST' }),
       env: fixture.env,
     });
-    assert.equal(post.status, 503);
-    const body = await post.json();
-    assert.equal(body.readOnly, true);
-    assert.match(body.error, /read-only/);
+    assert.equal(conflict.status, 409);
+
+    await scheduled;
 
     const get = await sweepRoute({ request: new Request('https://dash.test/api/sweep'), env: fixture.env });
     assert.equal(get.status, 405);

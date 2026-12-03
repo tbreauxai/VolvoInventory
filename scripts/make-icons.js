@@ -126,3 +126,11 @@ for (const size of [16, 32, 48, 128]) {
   fs.writeFileSync(file, renderPng(size));
   console.log(`Wrote ${path.relative(process.cwd(), file)} (${size}x${size})`);
 }
+
+const pwaDir = path.resolve('public/icons');
+fs.mkdirSync(pwaDir, { recursive: true });
+for (const size of [180, 192, 512]) {
+  const file = path.join(pwaDir, `icon-${size}.png`);
+  fs.writeFileSync(file, renderPng(size));
+  console.log(`Wrote ${path.relative(process.cwd(), file)} (${size}x${size})`);
+}

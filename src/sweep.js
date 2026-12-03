@@ -6,7 +6,7 @@ import { nowIso, sha256 } from './util.js';
 // Walks a source's pagination front to back, yielding each parsed page or a fetch/extract
 // failure. The caller owns storage and the failure policy. The walk stops on an empty page,
 // a repeated page, or the page cap, reporting links still waiting in `done.pending`.
-async function* walkSourcePages({ config, client, source, purpose }) {
+export async function* walkSourcePages({ config, client, source, purpose, extractImpl = extractPage }) {
   const limit = config.crawl.pagination.maxPagesPerSource || 12;
   const sourcePath = new URL(source.startUrl).pathname;
   const queue = [source.startUrl];
@@ -45,7 +45,7 @@ async function* walkSourcePages({ config, client, source, purpose }) {
 
     let page;
     try {
-      page = extractPage(res.body, res.url, config);
+      page = extractImpl(res.body, res.url, config);
     } catch (error) {
       yield failure('extract', res.url, error);
       return;
@@ -96,7 +96,7 @@ async function* walkSourcePages({ config, client, source, purpose }) {
   };
 }
 
-function mergeRecord(map, record, sourceId) {
+export function mergeRecord(map, record, sourceId) {
   const existing = map.get(record.vin);
   if (!existing) {
     const merged = { ...record, sources: [sourceId] };
@@ -112,7 +112,7 @@ function mergeRecord(map, record, sourceId) {
   }
 }
 
-function dominantLayer(pageReports) {
+export function dominantLayer(pageReports) {
   const counts = {};
   for (const page of pageReports) {
     if (!page.layer) continue;
@@ -121,7 +121,7 @@ function dominantLayer(pageReports) {
   return Object.entries(counts).sort((a, b) => b[1] - a[1])[0]?.[0] || null;
 }
 
-function buildFailureMessage({
+export function buildFailureMessage({
   total,
   previousCount,
   threshold,

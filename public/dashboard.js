@@ -14,6 +14,7 @@ const state = {
   filter: 'ALL',
   health: null,
   inventory: null,
+  searchQuery: '',
   loading: false,
   error: null,
 };
@@ -432,11 +433,183 @@ function renderHealth() {
   }
 }
 
+const GROUP_LABELS = {
+  new: 'New',
+  loaner: 'Loaner',
+  'pre-owned': 'Pre-owned',
+  unknown: 'Other',
+};
+
+function renderInventoryTable(table, rows, emptyText, { showGroup = false } = {}) {
+  table.textContent = '';
+  const columns = showGroup
+    ? [
+        ['Group', ''],
+        ['VIN', ''],
+        ['Vehicle', ''],
+        ['Miles', 'num'],
+        ['Price', 'num'],
+        ['Changed', ''],
+        ['Status', ''],
+      ]
+    : [
+        ['VIN', ''],
+        ['Vehicle', ''],
+        ['Miles', 'num'],
+        ['Price', 'num'],
+        ['Changed', ''],
+        ['Status', ''],
+      ];
+
+  const head = el('tr');
+  for (const [label, cls] of columns) {
+    head.append(el('th', { className: cls, textContent: label }));
+  }
+  const thead = el('thead');
+  thead.append(head);
+  table.append(thead);
+
+  const tbody = el('tbody');
+  if (!rows.length) {
+    const row = el('tr');
+    row.append(el('td', { colSpan: String(columns.length), className: 'muted', textContent: emptyText }));
+    tbody.append(row);
+  }
+  for (const item of rows) {
+    const row = el('tr');
+    if (showGroup) {
+      row.append(el('td', { textContent: GROUP_LABELS[item.group] || item.group || '—' }));
+    }
+    row.append(el('td', { className: 'vin', textContent: item.vin }));
+
+    const vehicle = el('td');
+    const label =
+      [item.year, item.make, item.model, item.trim].filter(Boolean).join(' ') || item.title || '—';
+    vehicle.append(
+      item.detailUrl
+        ? el('a', {
+            href: item.detailUrl,
+            target: '_blank',
+            rel: 'noopener noreferrer',
+            textContent: label,
+          })
+        : label,
+    );
+    if (item.stock) vehicle.append(el('span', { className: 'sub', textContent: `Stock ${item.stock}` }));
+    row.append(vehicle);
+
+    row.append(
+      el('td', {
+        className: 'num',
+        textContent: item.mileage == null ? '—' : numberFmt.format(item.mileage),
+      }),
+    );
+    row.append(
+      el('td', {
+        className: 'num',
+        textContent:
+          item.priceText || (item.price != null ? moneyFmt.format(item.price) : '—'),
+      }),
+    );
+
+    const change = el('td');
+    if (item.lastChangeAt) {
+      const amount = item.lastPriceDelta;
+      const kind =
+        item.lastChangeType === 'PRICE_CHANGED'
+          ? amount == null
+            ? 'Price'
+            : moneyFmt.format(amount)
+          : item.lastChangeType === 'STATUS_CHANGED'
+            ? 'Status'
+            : 'Mileage';
+      change.append(kind);
+      change.append(
+        el('span', {
+          className: 'sub',
+          textContent: `${numberFmt.format(item.daysSinceChange)}d ago`,
+        }),
+      );
+    } else {
+      change.textContent = '—';
+    }
+    row.append(change);
+
+    row.append(el('td', { textContent: item.status || '—' }));
+    tbody.append(row);
+  }
+  table.append(tbody);
+}
+
+function vehicleSearchText(item) {
+  return [
+    item.stock,
+    item.vin,
+    item.year,
+    item.make,
+    item.model,
+    item.trim,
+    item.title,
+    item.condition,
+    item.status,
+    GROUP_LABELS[item.group] || item.group,
+  ]
+    .filter((v) => v != null && v !== '')
+    .join(' ')
+    .toLowerCase();
+}
+
+function renderSearch() {
+  const query = state.searchQuery.trim();
+  const wrap = $('searchResultsWrap');
+  const countEl = $('searchCount');
+  const clearBtn = $('searchClearBtn');
+  const table = $('searchResultsTable');
+  if (!wrap || !table) return;
+
+  clearBtn.hidden = !query;
+  if (!query) {
+    wrap.hidden = true;
+    countEl.hidden = true;
+    table.textContent = '';
+    return;
+  }
+
+  const tokens = query
+    .toLowerCase()
+    .split(/[\s,]+/)
+    .filter(Boolean);
+  const inventory = state.inventory;
+  const all = inventory
+    ? [
+        ...(inventory.new || []),
+        ...(inventory.loaner || []),
+        ...(inventory.preOwned || []),
+        ...(inventory.unknown || []),
+      ]
+    : [];
+  const matches = all.filter((item) => {
+    const haystack = vehicleSearchText(item);
+    return tokens.every((token) => haystack.includes(token));
+  });
+
+  countEl.hidden = false;
+  countEl.textContent = `${numberFmt.format(matches.length)} match${matches.length === 1 ? '' : 'es'}`;
+  wrap.hidden = false;
+  renderInventoryTable(
+    table,
+    matches,
+    inventory ? `No vehicles matching "${query}".` : 'Inventory is still loading…',
+    { showGroup: true },
+  );
+}
+
 function renderInventory() {
   const inventory = state.inventory;
   const subtitle = $('inventorySubtitle');
   if (!inventory) {
     subtitle.textContent = 'Inventory unavailable — the API did not respond.';
+    renderSearch();
     return;
   }
 
@@ -448,98 +621,13 @@ function renderInventory() {
   $('inventoryLoanerCount').textContent = numberFmt.format(counts.loaner || 0);
   $('inventoryPreCount').textContent = numberFmt.format(counts.preOwned || 0);
 
-  const renderTable = (table, rows, emptyText) => {
-    table.textContent = '';
-    const head = el('tr');
-    for (const [label, cls] of [
-      ['VIN', ''],
-      ['Vehicle', ''],
-      ['Miles', 'num'],
-      ['Price', 'num'],
-      ['Changed', ''],
-      ['Status', ''],
-    ]) {
-      head.append(el('th', { className: cls, textContent: label }));
-    }
-    const thead = el('thead');
-    thead.append(head);
-    table.append(thead);
-
-    const tbody = el('tbody');
-    if (!rows.length) {
-      const row = el('tr');
-      row.append(el('td', { colSpan: '6', className: 'muted', textContent: emptyText }));
-      tbody.append(row);
-    }
-    for (const item of rows) {
-      const row = el('tr');
-      row.append(el('td', { className: 'vin', textContent: item.vin }));
-
-      const vehicle = el('td');
-      const label =
-        [item.year, item.make, item.model, item.trim].filter(Boolean).join(' ') || item.title || '—';
-      vehicle.append(
-        item.detailUrl
-          ? el('a', {
-              href: item.detailUrl,
-              target: '_blank',
-              rel: 'noopener noreferrer',
-              textContent: label,
-            })
-          : label,
-      );
-      if (item.stock) vehicle.append(el('span', { className: 'sub', textContent: `Stock ${item.stock}` }));
-      row.append(vehicle);
-
-      row.append(
-        el('td', {
-          className: 'num',
-          textContent: item.mileage == null ? '—' : numberFmt.format(item.mileage),
-        }),
-      );
-      row.append(
-        el('td', {
-          className: 'num',
-          textContent:
-            item.priceText || (item.price != null ? moneyFmt.format(item.price) : '—'),
-        }),
-      );
-
-      const change = el('td');
-      if (item.lastChangeAt) {
-        const amount = item.lastPriceDelta;
-        const kind =
-          item.lastChangeType === 'PRICE_CHANGED'
-            ? amount == null
-              ? 'Price'
-              : moneyFmt.format(amount)
-            : item.lastChangeType === 'STATUS_CHANGED'
-              ? 'Status'
-              : 'Mileage';
-        change.append(kind);
-        change.append(
-          el('span', {
-            className: 'sub',
-            textContent: `${numberFmt.format(item.daysSinceChange)}d ago`,
-          }),
-        );
-      } else {
-        change.textContent = '—';
-      }
-      row.append(change);
-
-      row.append(el('td', { textContent: item.status || '—' }));
-      tbody.append(row);
-    }
-    table.append(tbody);
-  };
-
-  renderTable($('inventoryNewTable'), inventory.new || [], 'No new inventory stored.');
-  renderTable($('inventoryLoanerTable'), inventory.loaner || [], 'No likely loaners stored.');
-  renderTable($('inventoryPreTable'), inventory.preOwned || [], 'No pre-owned inventory stored.');
+  renderInventoryTable($('inventoryNewTable'), inventory.new || [], 'No new inventory stored.');
+  renderInventoryTable($('inventoryLoanerTable'), inventory.loaner || [], 'No likely loaners stored.');
+  renderInventoryTable($('inventoryPreTable'), inventory.preOwned || [], 'No pre-owned inventory stored.');
   $('inventoryNote').textContent = counts.unknown
     ? `${counts.unknown} vehicle(s) had no published condition, so they are not in either table. Use the JSON or CSV export for those.`
     : '';
+  renderSearch();
 }
 
 function renderPull() {
@@ -703,10 +791,24 @@ $('pullBtn').addEventListener('click', startPull);
 $('refreshBtn').addEventListener('click', () => load());
 $('markAllBtn').addEventListener('click', markAllSeen);
 $('reloadBtn').addEventListener('click', () => load());
+$('searchInput').addEventListener('input', (event) => {
+  state.searchQuery = event.target.value;
+  renderSearch();
+});
+$('searchClearBtn').addEventListener('click', () => {
+  state.searchQuery = '';
+  $('searchInput').value = '';
+  renderSearch();
+  $('searchInput').focus();
+});
 
 document.addEventListener('visibilitychange', () => {
   if (!document.hidden) load({ quiet: true });
 });
+
+if ('serviceWorker' in navigator) {
+  navigator.serviceWorker.register('/sw.js').catch(() => {});
+}
 
 load();
 setInterval(() => load({ quiet: true }), 20_000);

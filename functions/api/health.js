@@ -1,4 +1,5 @@
 import { SERVICE_NAME, SITE_NAME, json, normalizePoll, unseenCount } from '../../cloudflare/lib.js';
+import { isRunningPoll } from '../../cloudflare/sweep.js';
 
 export async function onRequestGet({ env }) {
   const db = env.DB;
@@ -28,7 +29,9 @@ export async function onRequestGet({ env }) {
       unseen,
     },
     politeness: null,
-    scheduler: null,
+    scheduler: isRunningPoll(pollRow)
+      ? { running: true, startedAt: pollRow.started_at, nextRunAt: null }
+      : null,
     recentPolls: recentRows.results.map(normalizePoll),
     rawPages: [],
   });

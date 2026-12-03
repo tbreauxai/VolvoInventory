@@ -735,33 +735,30 @@ function finalizeVehicle(record, pageUrl, config, warnings) {
   return out;
 }
 
-function extractNextUrls($, pageUrl, config, pageInfo) {
+function filterNextUrls(candidates, pageUrl, config, pageInfo) {
   const base = new URL(pageUrl);
   const urls = [];
   const seen = new Set();
   const pagination = config.crawl.pagination || {};
   const currentStart = Number.isFinite(pageInfo?.pageStart) ? pageInfo.pageStart : 0;
 
-  for (const selector of pagination.nextCandidates || []) {
-    $(selector).each((_, el) => {
-      const href = $(el).attr('href') || $(el).attr('data-href');
-      const resolved = absoluteUrl(href, pageUrl);
-      if (!resolved || seen.has(resolved)) return;
-      let url;
-      try {
-        url = new URL(resolved);
-      } catch {
-        return;
-      }
-      if (url.hostname !== base.hostname) return;
-      if (!config.crawl.allowedPathPrefixes.some((prefix) => url.pathname.startsWith(prefix))) return;
-      if (resolved === pageUrl) return;
-      const rawStart = url.searchParams.get(pagination.param);
-      const start = rawStart == null ? null : Number(rawStart);
-      if (Number.isFinite(start) && start <= currentStart) return;
-      seen.add(resolved);
-      urls.push({ url: resolved, start });
-    });
+  for (const href of candidates) {
+    const resolved = absoluteUrl(href, pageUrl);
+    if (!resolved || seen.has(resolved)) continue;
+    let url;
+    try {
+      url = new URL(resolved);
+    } catch {
+      continue;
+    }
+    if (url.hostname !== base.hostname) continue;
+    if (!config.crawl.allowedPathPrefixes.some((prefix) => url.pathname.startsWith(prefix))) continue;
+    if (resolved === pageUrl) continue;
+    const rawStart = url.searchParams.get(pagination.param);
+    const start = rawStart == null ? null : Number(rawStart);
+    if (Number.isFinite(start) && start <= currentStart) continue;
+    seen.add(resolved);
+    urls.push({ url: resolved, start });
   }
 
   return urls
@@ -771,6 +768,33 @@ function extractNextUrls($, pageUrl, config, pageInfo) {
       return aStart - bStart;
     })
     .map((entry) => entry.url);
+}
+
+function extractNextUrls($, pageUrl, config, pageInfo) {
+  const pagination = config.crawl.pagination || {};
+  const candidates = [];
+  for (const selector of pagination.nextCandidates || []) {
+    $(selector).each((_, el) => {
+      const href = $(el).attr('href') || $(el).attr('data-href');
+      if (href) candidates.push(href);
+    });
+  }
+  return filterNextUrls(candidates, pageUrl, config, pageInfo);
+}
+
+function extractNextUrlsFast(html, pageUrl, config, pageInfo) {
+  const param = escapeRegex(config.crawl.pagination?.param || 'start');
+  const candidates = [];
+  const relNext = /<(?:link|a)\b[^>]*\brel=["']?next["']?[^>]*>/gi;
+  for (const match of html.matchAll(relNext)) {
+    const href = /\b(?:data-)?href=["']([^"']+)["']/i.exec(match[0]);
+    if (href) candidates.push(href[1]);
+  }
+  const startLinks = new RegExp(`<a\\b[^>]*\\bhref=["']([^"']*${param}=[^"']*)["'][^>]*>`, 'gi');
+  for (const match of html.matchAll(startLinks)) {
+    candidates.push(match[1]);
+  }
+  return filterNextUrls(candidates, pageUrl, config, pageInfo);
 }
 
 function extractPageInfoText($, config, vehicles) {
@@ -876,6 +900,82 @@ export function extractPage(html, pageUrl, config) {
     layers: layerStats,
     errors,
   };
+}
+
+// Lightweight zero-DOM extractor for Workers/Pages Functions on the 10ms Free CPU budget.
+// Scans only inline <script> blocks for embedded inventory JSON; returns null if not found
+// so callers can fall back to full cheerio parsing when needed.
+export function extractPageEmbeddedFast(html, pageUrl, config) {
+  const cfg = config.extraction?.embedded;
+  if (!cfg?.markers?.length) return null;
+
+  for (const marker of cfg.markers) {
+    let pos = 0;
+    while (pos < html.length) {
+      const hit = html.indexOf(marker.scriptContains, pos);
+      if (hit < 0) break;
+      const openEnd = html.lastIndexOf('<script', hit);
+      const closeStart = html.indexOf('</script', hit);
+      if (openEnd >= 0 && closeStart > hit) {
+        const tagClose = html.indexOf('>', openEnd);
+        if (tagClose >= 0 && tagClose < hit) {
+          const openTag = html.slice(openEnd, tagClose + 1);
+          if (!/\bsrc\s*=/i.test(openTag)) {
+            const script = html.slice(tagClose + 1, closeStart);
+            const data = parseAssignedJson(script, marker);
+            const list = data ? getPath(data, marker.arrayPath) : null;
+            if (Array.isArray(list) && list.length > 0) {
+              const warnings = { invalidVin: 0, missingVin: 0 };
+              const merged = new Map();
+              for (const item of list) {
+                const finalized = finalizeVehicle(
+                  mapEmbeddedVehicle(item, marker, pageUrl, config),
+                  pageUrl,
+                  config,
+                  warnings,
+                );
+                if (!finalized || merged.has(finalized.vin)) continue;
+                merged.set(finalized.vin, {
+                  ...finalized,
+                  extraction: { primary: 'embedded', used: ['embedded'] },
+                });
+              }
+              const vehicles = [...merged.values()];
+              const pageInfo = {
+                totalCount: parseInteger(getPath(data, marker.totalCountPath)),
+                pageStart: parseInteger(getPath(data, marker.pageStartPath)),
+                pageSize:
+                  parseInteger(getPath(data, marker.pageSizePath)) ||
+                  vehicles.length ||
+                  config.crawl.pagination.pageSizeFallback ||
+                  null,
+              };
+              return {
+                vehicles,
+                pageInfo,
+                nextUrls: extractNextUrlsFast(html, pageUrl, config, pageInfo),
+                primaryLayer: 'embedded',
+                invalidVin: warnings.invalidVin,
+                layers: {
+                  embedded: {
+                    count: vehicles.length,
+                    invalidVin: warnings.invalidVin,
+                    missingVin: warnings.missingVin,
+                    errors: [],
+                    fields: coverage(vehicles),
+                    used: [{ marker: marker.name, items: list.length }],
+                  },
+                },
+                errors: [],
+              };
+            }
+          }
+        }
+      }
+      pos = hit + marker.scriptContains.length;
+    }
+  }
+  return null;
 }
 
 export function diagnosePage(html, pageUrl, config) {

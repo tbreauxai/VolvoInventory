@@ -236,6 +236,27 @@ button { font: inherit; }
 .inventory-note { margin-top: 10px; }
 .inventory-hint { margin: 0 0 10px; }
 
+.search-panel { display: grid; gap: 12px; }
+.search-bar { display: flex; gap: 10px; }
+.search-input {
+  width: 100%;
+  padding: 11px 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  font: inherit;
+  font-size: 14px;
+  color: var(--ink);
+  background: #fbfcfe;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease, background 0.15s ease;
+}
+.search-input:focus {
+  outline: none;
+  border-color: var(--blue);
+  background: var(--panel);
+  box-shadow: 0 0 0 3px rgba(31, 95, 191, 0.12);
+}
+.search-results { max-height: 420px; }
+
 @media (max-width: 900px) {
   .hero { grid-template-columns: 1fr; }
   .grid { grid-template-columns: 1fr; }
