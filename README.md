@@ -104,7 +104,7 @@ Useful commands:
 | `npm run list` | Full current inventory split into **new**, **likely loaner** and **pre-owned**, one line per VIN with mileage and price (`--json` or `--csv` for the app) |
 | `npm run diagnose -- --file page.html` | Layer-by-layer extraction report for saved HTML |
 | `npm run diagnose -- --url URL` | Same, fetching one allowed page |
-| `npm test` | 59 offline tests (extraction, HTTP guards, diff rules, breaker/recovery, pagination and full-source verification including repeated, short, capped and failed pages, expected-count drift, subset mismatch, coalesced failure events, pruning, API, manifest) |
+| `npm test` | 68 offline tests (extraction, HTTP guards, diff rules, breaker/recovery, pagination and full-source verification including repeated, short, capped and failed pages, expected-count drift, subset mismatch, coalesced failure events, pruning, API, manifest, and D1/Pages parity against the local API) |
 | `npm run drill` | Human-readable replay of new/price/status/mileage/sold/breaker/recovery rules |
 | `npm run prune` | Removes snapshots and raw HTML past retention now (also scheduled) |
 | `npm run icons` | Regenerates extension PNGs |
@@ -540,6 +540,53 @@ inventory is loaded client-side from `/api/widget/ws-inv-data/getInventory`, whi
 | No notifications | Notifications enabled in Options? Event type enabled? Price notifications are drops only; status notifications are arrivals only. Browser running? |
 | `EADDRINUSE` | Another watcher is already running on the port; only one process should own SQLite. |
 
+## Deploy the dashboard to Cloudflare Pages + D1
+
+The watcher itself cannot run on Cloudflare Workers: a sweep is a serial crawl that takes
+minutes, it archives raw HTML to disk, it uses `node:sqlite` and it schedules itself with
+timers. What can run there is the read side. `public/` deploys as static assets, the
+`functions/api/*` Pages Functions answer the same JSON from Cloudflare D1, and the watcher
+pushes its state up after each sweep. There is no build step — the dashboard is plain
+HTML/CSS/JS.
+
+1. Create the database and apply the schema:
+
+```bash
+npx wrangler d1 create volvo-inventory
+npx wrangler d1 execute volvo-inventory --remote --file=cloudflare/schema.sql
+```
+
+2. Put the returned `database_id` into `wrangler.toml`, then deploy. Leave the build command
+   empty and use `public` as the output directory:
+
+```bash
+npx wrangler pages deploy --project-name volvo-inventory
+```
+
+3. After each sweep, copy the result up:
+
+```bash
+CLOUDFLARE_ACCOUNT_ID=... CLOUDFLARE_D1_DATABASE_ID=... CLOUDFLARE_API_TOKEN=... npm run d1:push
+npm run d1:push -- --dry-run   # row counts only, sends nothing
+```
+
+The token needs D1 Edit permission. `d1:push` replaces the polls, vehicles, events and
+first-price tables each run, so it is safe to repeat; snapshots and raw HTML stay on the
+watcher host.
+
+Two limits of the static deployment, both by design:
+
+- **No pull button.** `POST /api/sweep` returns `503` with an explanation, because only the
+  watcher host can crawl the site politely. Run `npm run sweep` there, or use the local
+  dashboard.
+- **No raw HTML viewer and no live crawler state.** `/api/raw/:id` is not served from Pages,
+  and `/api/health` reports `scheduler`/`politeness` as `null`. Everything else — inventory
+  groups, price history, days on lot, seen/dismissed state, CSV — is served from D1.
+
+Those `/api/*` routes have no authentication, exactly like the local server. On a public URL
+anyone can mark events seen or dismissed, so put Cloudflare Access in front of the deployment
+if that matters.
+
 ## Project map
 
 ```
@@ -555,6 +602,8 @@ src/db.js               SQLite schema and queries
 src/raw.js              gzipped raw HTML storage / safe reads
 src/server.js           JSON API + dashboard + raw HTML viewer
 public/                 dashboard (no build step)
+cloudflare/             D1 schema and the shared read helpers used by Pages Functions
+functions/api/          Pages Functions serving the dashboard API from D1
 extension/              Manifest V3 extension (load unpacked)
 deploy/                 systemd unit, launchd agent and newsyslog rule for running as a service
 test/ + scripts/        offline tests and the rules drill

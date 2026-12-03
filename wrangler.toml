@@ -1,0 +1,18 @@
+# Cloudflare Pages + D1.
+#
+# `public/` is deployed as static assets; `functions/` supplies the /api/* routes. There is
+# no build step — the dashboard is plain HTML/CSS/JS, so the Pages build command stays empty
+# and the output directory is public/.
+name = "volvo-inventory"
+compatibility_date = "2026-11-01"
+# The API reuses src/inventory.js, which reaches src/util.js and its node:crypto import.
+compatibility_flags = ["nodejs_compat"]
+pages_build_output_dir = "public"
+
+# Create the database once, then paste its id here:
+#   npx wrangler d1 create volvo-inventory
+#   npx wrangler d1 execute volvo-inventory --remote --file=cloudflare/schema.sql
+[[d1_databases]]
+binding = "DB"
+database_name = "volvo-inventory"
+database_id = "00000000-0000-0000-0000-000000000000"
