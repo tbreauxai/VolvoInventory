@@ -8,6 +8,7 @@
     "node": ">=24.0.0"
   },
   "scripts": {
+    "build": "node scripts/make-icons.js",
     "start": "node src/cli.js serve",
     "serve": "node src/cli.js serve",
     "sweep": "node src/cli.js sweep",
