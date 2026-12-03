@@ -2,7 +2,7 @@
 //
 // Reuses the watcher's HTTP client, pagination walker, embedded fast-path extractor, and
 // change diffing, persisting the read-model directly to Cloudflare D1 without touching disk.
-import siteConfig from '../config/site.json' with { type: 'json' };
+import { siteConfig } from './generated-config.js';
 import { computeChanges, scrapeFailedEvent } from '../src/diff.js';
 import { extractPageEmbeddedFast } from '../src/extract.js';
 import { PoliteClient } from '../src/http.js';

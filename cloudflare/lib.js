@@ -7,7 +7,7 @@
 //
 // One D1 database holds every tracked store. `site_id` comes from config/sites.json and is
 // threaded through every query, so a competitor's VIN can never overwrite the home store's.
-import siteRegistry from '../config/sites.json' with { type: 'json' };
+import { siteRegistry } from './generated-config.js';
 import { inventoryRow } from '../src/inventory.js';
 import { nowIso } from '../src/util.js';
 

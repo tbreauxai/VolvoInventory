@@ -134,3 +134,10 @@ for (const size of [180, 192, 512]) {
   fs.writeFileSync(file, renderPng(size));
   console.log(`Wrote ${path.relative(process.cwd(), file)} (${size}x${size})`);
 }
+
+// Bundle JSON configs as plain ES exports so Cloudflare Pages' older esbuild does not need `with { type: 'json' }`.
+const siteJson = fs.readFileSync(path.resolve('config/site.json'), 'utf8').trim();
+const sitesJson = fs.readFileSync(path.resolve('config/sites.json'), 'utf8').trim();
+const configModule = `// Generated from config/site.json and config/sites.json by scripts/make-icons.js\nexport const siteConfig = ${siteJson};\nexport const siteRegistry = ${sitesJson};\n`;
+fs.writeFileSync(path.resolve('cloudflare/generated-config.js'), configModule);
+console.log('Wrote cloudflare/generated-config.js');

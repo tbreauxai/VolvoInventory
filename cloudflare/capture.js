@@ -7,7 +7,7 @@
 // A capture only earns removal detection when the posted pages account for every vehicle the
 // site advertises (`WIS.pageInfo.totalCount`). A single saved page is a partial snapshot: it
 // refreshes sightings and prices, but nothing is ever marked sold from it.
-import siteConfig from '../config/site.json' with { type: 'json' };
+import { siteConfig } from './generated-config.js';
 import { computeChanges, scrapeFailedEvent } from '../src/diff.js';
 import {
   extractPageEmbeddedFast,
