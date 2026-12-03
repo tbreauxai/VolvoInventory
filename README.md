@@ -542,18 +542,37 @@ inventory is loaded client-side from `/api/widget/ws-inv-data/getInventory`, whi
 
 ## Deploy the dashboard to Cloudflare Pages + D1
 
-The watcher itself cannot run on Cloudflare Workers: a sweep is a serial crawl that takes
-minutes, it archives raw HTML to disk, it uses `node:sqlite` and it schedules itself with
-timers. What can run there is the read side. `public/` deploys as static assets, the
-`functions/api/*` Pages Functions answer the same JSON from Cloudflare D1, and the watcher
-pushes its state up after each sweep. There is no build step — the dashboard is plain
-HTML/CSS/JS.
+`public/` deploys as static assets, the `functions/api/*` Pages Functions answer the same JSON
+from Cloudflare D1, and a sweep can run there too (`cloudflare/sweep.js`, started by
+`POST /api/sweep` through `waitUntil`). The long-running Node watcher is still what archives
+raw HTML, applies the multi-second 429 cooldowns and schedules itself with timers. There is no
+build step — the dashboard is plain HTML/CSS/JS.
+
+### Tracked stores
+
+`config/sites.json` lists every store the dashboard shows. Each one gets its own section in
+the UI and its own rows in D1, keyed by `site_id`, so a competitor's VIN can never overwrite
+the home store's.
+
+- `method: "crawl"` — collected by the watcher (home store). Counts, change feed and the pull
+  button all come from a real sweep.
+- `method: "capture"` — collected in a browser and pushed to the same database. These stores
+  are never crawled from a server: the two Baton Rouge / Bergeron sites answer `403` and `429`
+  to datacenter IPs (Akamai), so `POST /api/sweep?site=…` returns `409` for them instead of
+  pretending to work.
 
 1. Create the database and apply the schema:
 
 ```bash
 npx wrangler d1 create volvo-inventory
 npx wrangler d1 execute volvo-inventory --remote --file=cloudflare/schema.sql
+```
+
+An existing single-store database needs the migration instead of the schema, which relabels
+its rows as `site_id = 'giles'` and keeps seen/dismissed flags:
+
+```bash
+npx wrangler d1 execute volvo-inventory --remote --file=cloudflare/migrations/002-sites.sql
 ```
 
 2. Put the returned `database_id` into `wrangler.toml`, then deploy. Leave the build command
@@ -570,18 +589,67 @@ CLOUDFLARE_ACCOUNT_ID=... CLOUDFLARE_D1_DATABASE_ID=... CLOUDFLARE_API_TOKEN=...
 npm run d1:push -- --dry-run   # row counts only, sends nothing
 ```
 
-The token needs D1 Edit permission. `d1:push` replaces the polls, vehicles, events and
-first-price tables each run, so it is safe to repeat; snapshots and raw HTML stay on the
-watcher host.
+The token needs D1 Edit permission. `d1:push` replaces the home store's polls, vehicles,
+events and first-price rows each run (rows of other stores are left alone), so it is safe to
+repeat; snapshots and raw HTML stay on the watcher host.
 
-Two limits of the static deployment, both by design:
+Limits of the static deployment, by design:
 
-- **No pull button.** `POST /api/sweep` returns `503` with an explanation, because only the
-  watcher host can crawl the site politely. Run `npm run sweep` there, or use the local
-  dashboard.
+- **One store can be swept, the rest are captured.** `POST /api/sweep` runs a Cloudflare-side
+  sweep of the crawled store; capture-only stores answer `409`. The Workers wall-clock budget
+  is tighter than the Node watcher's (half-second spacing, no rate-limit retries), so the Node
+  watcher remains the thorough crawler.
 - **No raw HTML viewer and no live crawler state.** `/api/raw/:id` is not served from Pages,
   and `/api/health` reports `scheduler`/`politeness` as `null`. Everything else — inventory
   groups, price history, days on lot, seen/dismissed state, CSV — is served from D1.
+
+### Capturing a competitor page
+
+`POST /api/capture?site=<capture store>` accepts the HTML of a listing page and writes it to
+that store only. Three payload shapes are understood: the embedded Dealer.com JSON (Bergeron),
+Team Velocity result cards (`div[data-itemid]` with a `data-vin` and a `Results: N Vehicles`
+label, which is what Baton Rouge's model pages render), and schema.org `Vehicle` JSON-LD with an
+`ItemList`. Save pages from a real browser: a plain "Save page as" can write an empty file on
+Akamai-protected sites, while DevTools → Network → the document request → **Copy response** (or
+`view-source:` → select all) always works.
+
+```bash
+# dry run: parse only, print what the ingest would see
+npm run capture -- data/raw/captures/bergeron --site bergeron
+
+# push the saved pages into the deployed database
+npm run capture -- data/raw/captures/bergeron --site bergeron --api https://volvo-inventory.pages.dev
+
+# several pages at once: a saved directory, or a bundle the browser produced
+npm run capture -- data/raw/captures/baton-rouge --site baton-rouge
+npm run capture -- data/raw/captures/baton-rouge/capture.json --site baton-rouge
+
+# a site that never states a store-wide count: name the number it shows
+npm run capture -- data/raw/captures/baton-rouge --site baton-rouge --total 80
+```
+
+The body can be raw HTML (one page, `curl --data-binary @page.html` works too), a JSON array of
+pages, or `{"pages":[{"url","html"}]}`. A bundle is the practical way to capture a store whose
+inventory is split across model pages: include the overview page that states the whole count,
+then one page per model.
+
+What a capture is allowed to do:
+
+- Every captured vehicle is a sighting: new listings, price changes, status and mileage changes
+  are diffed exactly like a sweep.
+- Removals need a **complete** snapshot: the unique VINs posted must reach a total the site
+  itself declares. Dealer.com publishes one in `WIS.pageInfo.totalCount`; a Team Velocity page
+  states it in prose ("Browse 80 total new Volvo vehicles") while rendering only part of the
+  list. A schema.org `ItemList` counts only that render, never the store, so it cannot authorize
+  removals. `--total <n>` / `?total=<n>` supplies the number shown on the page for sites that
+  declare nothing, but it can only raise the requirement, never lower a declared total.
+- Saving one page of a 109-car site records prices and still cannot report a car sold. A
+  complete capture also needs two clean misses and the 70% breaker.
+- A page with no inventory JSON (a block page, a login wall) writes a failed poll and a
+  `SCRAPE_FAILED` event instead of an empty inventory.
+
+Every `/api/*` route takes `?site=<id from config/sites.json>` and defaults to the home store;
+`GET /api/sites` lists the stores with their counts, which is what the dashboard switcher reads.
 
 Those `/api/*` routes have no authentication, exactly like the local server. On a public URL
 anyone can mark events seen or dismissed, so put Cloudflare Access in front of the deployment
@@ -591,6 +659,7 @@ if that matters.
 
 ```
 config/site.json        every URL, selector, attribute, JSON path, threshold and schedule value
+config/sites.json       tracked stores (home + competitors), their method, status and labels
 src/http.js             serial polite client, scope guard, robots, retries/429 cooldown
 src/extract.js          layered extractor (embedded → JSON-LD → data-* → DOM)
 src/sweep.js            pagination, breaker/recovery, snapshots, verify-pagination
@@ -602,7 +671,8 @@ src/db.js               SQLite schema and queries
 src/raw.js              gzipped raw HTML storage / safe reads
 src/server.js           JSON API + dashboard + raw HTML viewer
 public/                 dashboard (no build step)
-cloudflare/             D1 schema and the shared read helpers used by Pages Functions
+cloudflare/             D1 schema, site migrations, the Pages sweep/capture and shared read helpers
+scripts/capture.js      posts browser-saved competitor pages to /api/capture
 functions/api/          Pages Functions serving the dashboard API from D1
 extension/              Manifest V3 extension (load unpacked)
 deploy/                 systemd unit, launchd agent and newsyslog rule for running as a service

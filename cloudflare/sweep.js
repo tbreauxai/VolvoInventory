@@ -44,14 +44,20 @@ export function isRunningPoll(pollRow, nowMs = Date.now()) {
   return nowMs - startedMs < STALE_RUNNING_MS;
 }
 
-export async function getLatestPoll(db) {
-  return db.prepare('SELECT * FROM polls ORDER BY id DESC LIMIT 1').first();
+export async function getLatestPoll(db, siteId = 'giles') {
+  return db
+    .prepare('SELECT * FROM polls WHERE site_id = ? ORDER BY id DESC LIMIT 1')
+    .bind(siteId)
+    .first();
 }
 
-export async function startD1Poll(db, { trigger = 'manual', startedAt = nowIso() } = {}) {
+export async function startD1Poll(
+  db,
+  { trigger = 'manual', startedAt = nowIso(), siteId = 'giles' } = {},
+) {
   const res = await db
-    .prepare("INSERT INTO polls (trigger, started_at, status) VALUES (?, ?, 'running')")
-    .bind(trigger, startedAt)
+    .prepare("INSERT INTO polls (site_id, trigger, started_at, status) VALUES (?, ?, ?, 'running')")
+    .bind(siteId, trigger, startedAt)
     .run();
   return Number(res.meta.last_row_id);
 }
@@ -82,11 +88,12 @@ function extractFastOnly(html, pageUrl, config) {
   );
 }
 
-async function loadPreviousVehicles(db) {
+export async function loadPreviousVehicles(db, siteId) {
   const rows = await db
     .prepare(
-      'SELECT vin, first_seen_at, last_seen_at, last_poll_id, missing_polls, removed_at, record_json FROM vehicles',
+      'SELECT vin, first_seen_at, last_seen_at, last_poll_id, missing_polls, removed_at, record_json FROM vehicles WHERE site_id = ?',
     )
+    .bind(siteId)
     .all();
   return (rows.results || []).map((row) => ({
     vin: row.vin,
@@ -99,13 +106,15 @@ async function loadPreviousVehicles(db) {
   }));
 }
 
-async function previousOkCount(db) {
+async function previousOkCount(db, siteId) {
   const row = await db
-    .prepare("SELECT vehicles_seen FROM polls WHERE status = 'ok' ORDER BY id DESC LIMIT 1")
+    .prepare("SELECT vehicles_seen FROM polls WHERE site_id = ? AND status = 'ok' ORDER BY id DESC LIMIT 1")
+    .bind(siteId)
     .first();
   if (row && row.vehicles_seen != null) return Number(row.vehicles_seen);
   const countRow = await db
-    .prepare('SELECT COUNT(*) AS count FROM vehicles WHERE removed_at IS NULL')
+    .prepare('SELECT COUNT(*) AS count FROM vehicles WHERE site_id = ? AND removed_at IS NULL')
+    .bind(siteId)
     .first();
   return countRow ? Number(countRow.count) : 0;
 }
@@ -113,6 +122,7 @@ async function previousOkCount(db) {
 export async function runD1Sweep({
   db,
   pollId,
+  siteId = 'giles',
   fetchImpl = (input, init) => globalThis.fetch(input, init),
   configOverride = null,
 } = {}) {
@@ -309,7 +319,7 @@ export async function runD1Sweep({
     }
 
     const total = current.size;
-    const previousCount = await previousOkCount(db);
+    const previousCount = await previousOkCount(db, siteId);
     const fraction = Number(config.changes.breakerMinFraction) || 0.7;
     const threshold = previousCount ? Math.ceil(previousCount * fraction) : null;
     const breakerTripped = Boolean(previousCount && threshold != null && total < threshold);
@@ -406,10 +416,12 @@ export async function runD1Sweep({
           ),
         db
           .prepare(
-            `INSERT INTO events (poll_id, vin, type, created_at, priority, message, url, payload_json)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+            `INSERT INTO events (site_id, id, poll_id, vin, type, created_at, priority, message, url, payload_json)
+             VALUES (?, (SELECT COALESCE(MAX(id), 0) + 1 FROM events WHERE site_id = ?), ?, ?, ?, ?, ?, ?, ?, ?)`,
           )
           .bind(
+            siteId,
+            siteId,
             pollId,
             event.vin,
             event.type,
@@ -424,7 +436,7 @@ export async function runD1Sweep({
       return { ok: false, pollId, reason: reasons.join('; '), total, pagesFetched, durationMs };
     }
 
-    const previous = await loadPreviousVehicles(db);
+    const previous = await loadPreviousVehicles(db, siteId);
     const baseline = previous.length === 0 && Boolean(config.changes.baselineOnFirstPoll);
     const diff = computeChanges({
       current,
@@ -435,7 +447,8 @@ export async function runD1Sweep({
       allowRemovals: pagination.removalsAllowed,
     });
 
-    const snapRow = await db.prepare("SELECT value FROM meta WHERE key = 'snapshot_count'").first();
+    const snapshotKey = `snapshot_count:${siteId}`;
+    const snapRow = await db.prepare('SELECT value FROM meta WHERE key = ?').bind(snapshotKey).first();
     const nextSnapCount = (snapRow ? Number(snapRow.value) || 0 : 0) + diff.sightings.length;
 
     const stmts = [];
@@ -443,35 +456,39 @@ export async function runD1Sweep({
       stmts.push(
         db
           .prepare(
-            `INSERT INTO vehicles (vin, first_seen_at, last_seen_at, last_poll_id, missing_polls, removed_at, record_json)
-             VALUES (?, ?, ?, ?, 0, NULL, ?)
-             ON CONFLICT(vin) DO UPDATE SET
+            `INSERT INTO vehicles (site_id, vin, first_seen_at, last_seen_at, last_poll_id, missing_polls, removed_at, record_json)
+             VALUES (?, ?, ?, ?, ?, 0, NULL, ?)
+             ON CONFLICT(site_id, vin) DO UPDATE SET
                last_seen_at = excluded.last_seen_at,
                last_poll_id = excluded.last_poll_id,
                missing_polls = 0,
                removed_at = NULL,
                record_json = excluded.record_json`,
           )
-          .bind(record.vin, finishedAt, finishedAt, pollId, JSON.stringify(record)),
+          .bind(siteId, record.vin, finishedAt, finishedAt, pollId, JSON.stringify(record)),
       );
       if (record.price != null) {
         stmts.push(
           db
-            .prepare('INSERT OR IGNORE INTO first_prices (vin, price) VALUES (?, ?)')
-            .bind(record.vin, record.price),
+            .prepare('INSERT OR IGNORE INTO first_prices (site_id, vin, price) VALUES (?, ?, ?)')
+            .bind(siteId, record.vin, record.price),
         );
       }
     }
 
     for (const update of diff.missingUpdates) {
       stmts.push(
-        db.prepare('UPDATE vehicles SET missing_polls = missing_polls + 1 WHERE vin = ?').bind(update.vin),
+        db
+          .prepare('UPDATE vehicles SET missing_polls = missing_polls + 1 WHERE site_id = ? AND vin = ?')
+          .bind(siteId, update.vin),
       );
     }
 
     for (const removal of diff.removals) {
       stmts.push(
-        db.prepare('UPDATE vehicles SET removed_at = ? WHERE vin = ?').bind(finishedAt, removal.vin),
+        db
+          .prepare('UPDATE vehicles SET removed_at = ? WHERE site_id = ? AND vin = ?')
+          .bind(finishedAt, siteId, removal.vin),
       );
     }
 
@@ -479,10 +496,12 @@ export async function runD1Sweep({
       stmts.push(
         db
           .prepare(
-            `INSERT INTO events (poll_id, vin, type, created_at, priority, message, url, payload_json)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+            `INSERT INTO events (site_id, id, poll_id, vin, type, created_at, priority, message, url, payload_json)
+             VALUES (?, (SELECT COALESCE(MAX(id), 0) + 1 FROM events WHERE site_id = ?), ?, ?, ?, ?, ?, ?, ?, ?)`,
           )
           .bind(
+            siteId,
+            siteId,
             pollId,
             event.vin,
             event.type,
@@ -497,8 +516,8 @@ export async function runD1Sweep({
 
     stmts.push(
       db
-        .prepare("INSERT OR REPLACE INTO meta (key, value) VALUES ('snapshot_count', ?)")
-        .bind(String(nextSnapCount)),
+        .prepare('INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)')
+        .bind(snapshotKey, String(nextSnapCount)),
       db
         .prepare(
           `UPDATE polls

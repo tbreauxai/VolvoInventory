@@ -294,3 +294,13 @@ button { font: inherit; }
   .inventory-table th, .inventory-table td { padding: 8px 10px; }
   .facts { grid-template-columns: 1fr; }
 }
+
+/* Store switcher: sits on the navy hero, so the chips are inverted from the feed filters. */
+.site-tabs { display: flex; flex-wrap: wrap; gap: 7px; margin-bottom: 12px; }
+.site-tabs .chip {
+  background: rgba(255, 255, 255, 0.12);
+  border-color: rgba(255, 255, 255, 0.35);
+  color: #dce8f6;
+}
+.site-tabs .chip[aria-selected="true"] { background: #fff; color: var(--navy); border-color: #fff; }
+.site-tabs .chip .count { opacity: 0.8; margin-left: 6px; }

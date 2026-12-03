@@ -17,6 +17,11 @@ import { DatabaseSync } from 'node:sqlite';
 
 const D1_ROW_PARAM_BUDGET = 90; // D1 allows ~100 bound parameters per statement.
 
+// The local watcher only ever crawls the home store; competitor stores in config/sites.json
+// are collected by browser capture and written by that path instead. Push therefore replaces
+// the home store's rows only, leaving every other site_id untouched.
+const SITE_ID = 'giles';
+
 function fail(message) {
   console.error(`push-d1: ${message}`);
   process.exit(1);
@@ -181,13 +186,14 @@ async function main() {
   }
 
   for (const table of ['events', 'first_prices', 'vehicles', 'polls']) {
-    await d1Fetch({ ...client, sql: `DELETE FROM ${table}`, params: [] });
+    await d1Fetch({ ...client, sql: `DELETE FROM ${table} WHERE site_id = ?`, params: [SITE_ID] });
   }
 
   await insertRows(
     client,
     'polls',
     [
+      'site_id',
       'id',
       'trigger',
       'started_at',
@@ -202,25 +208,30 @@ async function main() {
       'notes_json',
       'duration_ms',
     ],
-    data.polls,
+    data.polls.map((row) => ({ site_id: SITE_ID, ...row })),
   );
   await insertRows(
     client,
     'vehicles',
-    ['vin', 'first_seen_at', 'last_seen_at', 'last_poll_id', 'missing_polls', 'removed_at', 'record_json'],
-    data.vehicles,
+    ['site_id', 'vin', 'first_seen_at', 'last_seen_at', 'last_poll_id', 'missing_polls', 'removed_at', 'record_json'],
+    data.vehicles.map((row) => ({ site_id: SITE_ID, ...row })),
   );
   await insertRows(
     client,
     'events',
-    ['id', 'poll_id', 'vin', 'type', 'created_at', 'priority', 'message', 'url', 'payload_json', 'seen_at', 'dismissed_at'],
-    data.events,
+    ['site_id', 'id', 'poll_id', 'vin', 'type', 'created_at', 'priority', 'message', 'url', 'payload_json', 'seen_at', 'dismissed_at'],
+    data.events.map((row) => ({ site_id: SITE_ID, ...row })),
   );
-  await insertRows(client, 'first_prices', ['vin', 'price'], data.firstPrices);
+  await insertRows(
+    client,
+    'first_prices',
+    ['site_id', 'vin', 'price'],
+    data.firstPrices.map((row) => ({ site_id: SITE_ID, ...row })),
+  );
 
   const meta = [
-    ['snapshot_count', String(data.snapshotCount)],
-    ['synced_at', new Date().toISOString()],
+    [`snapshot_count:${SITE_ID}`, String(data.snapshotCount)],
+    [`synced_at:${SITE_ID}`, new Date().toISOString()],
   ];
   for (const [key, value] of meta) {
     await d1Fetch({

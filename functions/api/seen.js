@@ -1,4 +1,4 @@
-import { json, unseenCount } from '../../cloudflare/lib.js';
+import { json, siteIdFromRequest, unseenCount } from '../../cloudflare/lib.js';
 
 const MAX_IDS = 100;
 
@@ -10,13 +10,19 @@ function parseIds(value) {
     .slice(0, MAX_IDS);
 }
 
-async function summary(db) {
+async function summary(db, siteId) {
   const [latest, total, unseen] = await Promise.all([
-    db.prepare('SELECT id, created_at FROM events ORDER BY id DESC LIMIT 1').first(),
-    db.prepare('SELECT COUNT(*) AS count FROM events').first(),
-    unseenCount(db),
+    db
+      .prepare('SELECT id, created_at FROM events WHERE site_id = ? ORDER BY id DESC LIMIT 1')
+      .bind(siteId)
+      .first(),
+    db.prepare('SELECT COUNT(*) AS count FROM events WHERE site_id = ?').bind(siteId).first(),
+    unseenCount(db, siteId),
   ]);
-  const pollRow = await db.prepare('SELECT * FROM polls ORDER BY id DESC LIMIT 1').first();
+  const pollRow = await db
+    .prepare('SELECT * FROM polls WHERE site_id = ? ORDER BY id DESC LIMIT 1')
+    .bind(siteId)
+    .first();
   return {
     unseenCount: unseen,
     totalEvents: total ? Number(total.count) : 0,
@@ -35,15 +41,22 @@ async function summary(db) {
   };
 }
 
-export async function onRequestGet({ env }) {
+export async function onRequestGet({ request, env }) {
+  const siteId = siteIdFromRequest(request);
+  if (!siteId) return json({ error: 'Unknown site' }, 404);
+
   return json({
-    ...(await summary(env.DB)),
+    ...(await summary(env.DB, siteId)),
     service: 'giles-inventory-watcher',
+    siteId,
     serverTime: new Date().toISOString(),
   });
 }
 
 export async function onRequestPost({ request, env }) {
+  const siteId = siteIdFromRequest(request);
+  if (!siteId) return json({ error: 'Unknown site' }, 404);
+
   let body;
   try {
     body = await request.json();
@@ -62,15 +75,19 @@ export async function onRequestPost({ request, env }) {
   let markedSeen = 0;
   if (body?.all === true) {
     const result = await db
-      .prepare('UPDATE events SET seen_at = ? WHERE seen_at IS NULL AND dismissed_at IS NULL')
-      .bind(now)
+      .prepare(
+        'UPDATE events SET seen_at = ? WHERE site_id = ? AND seen_at IS NULL AND dismissed_at IS NULL',
+      )
+      .bind(now, siteId)
       .run();
     markedSeen = Number(result.meta?.changes) || 0;
   } else if (ids.length) {
     const placeholders = ids.map(() => '?').join(', ');
     const result = await db
-      .prepare(`UPDATE events SET seen_at = ? WHERE id IN (${placeholders}) AND seen_at IS NULL`)
-      .bind(now, ...ids)
+      .prepare(
+        `UPDATE events SET seen_at = ? WHERE site_id = ? AND id IN (${placeholders}) AND seen_at IS NULL`,
+      )
+      .bind(now, siteId, ...ids)
       .run();
     markedSeen = Number(result.meta?.changes) || 0;
   }
@@ -81,16 +98,17 @@ export async function onRequestPost({ request, env }) {
     const result = await db
       .prepare(
         `UPDATE events SET dismissed_at = ?, seen_at = COALESCE(seen_at, ?)
-         WHERE id IN (${placeholders}) AND dismissed_at IS NULL`,
+         WHERE site_id = ? AND id IN (${placeholders}) AND dismissed_at IS NULL`,
       )
-      .bind(now, now, ...dismissIds)
+      .bind(now, now, siteId, ...dismissIds)
       .run();
     dismissed = Number(result.meta?.changes) || 0;
   }
 
-  const current = await summary(db);
+  const current = await summary(db, siteId);
   return json({
     ok: true,
+    siteId,
     markedSeen,
     dismissed,
     unseenCount: current.unseenCount,
@@ -100,7 +118,7 @@ export async function onRequestPost({ request, env }) {
 }
 
 export async function onRequest({ request, env }) {
-  if (request.method === 'GET' || request.method === 'HEAD') return onRequestGet({ env });
+  if (request.method === 'GET' || request.method === 'HEAD') return onRequestGet({ request, env });
   if (request.method === 'POST') return onRequestPost({ request, env });
   return json({ error: 'Method not allowed' }, 405, { Allow: 'GET, POST' });
 }

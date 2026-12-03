@@ -12,8 +12,10 @@ import { onRequest as inventoryRoute } from '../functions/api/inventory.js';
 import { onRequest as inventoryCsvRoute } from '../functions/api/inventory.csv.js';
 import { onRequest as changesRoute } from '../functions/api/changes.js';
 import { onRequest as healthRoute } from '../functions/api/health.js';
+import { onRequest as sitesRoute } from '../functions/api/sites.js';
 import { onRequest as seenRoute } from '../functions/api/seen.js';
 import { onRequest as sweepRoute } from '../functions/api/sweep.js';
+import { onRequest as captureRoute } from '../functions/api/capture.js';
 
 const NOW = '2026-11-03T12:00:00.000Z';
 
@@ -155,18 +157,37 @@ function createFixture() {
   });
   watcher.close();
 
-  const sqlite = new DatabaseSync(dbPath);
+  // The D1 side is a separate database, the way the real deployment is: the watcher's SQLite
+  // file keeps its own tables, and push copies rows across with site_id = 'giles'.
+  const sqlite = new DatabaseSync(path.join(dir, 'd1.sqlite'));
   sqlite.exec(fs.readFileSync(new URL('../cloudflare/schema.sql', import.meta.url), 'utf8'));
+  sqlite.exec(`ATTACH DATABASE '${dbPath.replaceAll("'", "''")}' AS watcher`);
   sqlite.exec(
-    `INSERT INTO first_prices (vin, price)
-     SELECT vin, json_extract(record_json, '$.price') FROM snapshots
-     WHERE id IN (SELECT MIN(id) FROM snapshots GROUP BY vin)`,
+    `INSERT INTO polls (site_id, id, trigger, started_at, finished_at, status, vehicles_seen, previous_count, pages_fetched, extraction_layer, pagination_json, error, notes_json, duration_ms)
+     SELECT 'giles', id, trigger, started_at, finished_at, status, vehicles_seen, previous_count, pages_fetched, extraction_layer, pagination_json, error, notes_json, duration_ms FROM watcher.polls`,
   );
-  const snapshots = sqlite.prepare('SELECT COUNT(*) AS count FROM snapshots').get().count;
-  sqlite.prepare('INSERT INTO meta (key, value) VALUES (?, ?)').run('snapshot_count', String(snapshots));
+  sqlite.exec(
+    `INSERT INTO vehicles (site_id, vin, first_seen_at, last_seen_at, last_poll_id, missing_polls, removed_at, record_json)
+     SELECT 'giles', vin, first_seen_at, last_seen_at, last_poll_id, missing_polls, removed_at, record_json FROM watcher.vehicles`,
+  );
+  sqlite.exec(
+    `INSERT INTO events (site_id, id, poll_id, vin, type, created_at, priority, message, url, payload_json, seen_at, dismissed_at)
+     SELECT 'giles', id, poll_id, vin, type, created_at, priority, message, url, payload_json, seen_at, dismissed_at FROM watcher.events`,
+  );
+  sqlite.exec(
+    `INSERT INTO first_prices (site_id, vin, price)
+     SELECT 'giles', vin, json_extract(record_json, '$.price') FROM watcher.snapshots
+     WHERE id IN (SELECT MIN(id) FROM watcher.snapshots GROUP BY vin)`,
+  );
+  const snapshots = sqlite.prepare('SELECT COUNT(*) AS count FROM watcher.snapshots').get().count;
+  sqlite.exec('DETACH DATABASE watcher');
+  sqlite
+    .prepare('INSERT INTO meta (key, value) VALUES (?, ?)')
+    .run('snapshot_count:giles', String(snapshots));
 
   return {
     env: { DB: new D1Shim(sqlite) },
+    sqlite,
     watcherDb: new WatcherDbAccess(dbPath, config),
     config,
     cleanup() {
@@ -187,7 +208,7 @@ test('the Pages API returns the same inventory as the local Node API', async () 
   const fixture = createFixture();
   try {
     const local = collectInventory({ db: fixture.watcherDb.db, config: fixture.config, now: NOW });
-    const remote = await buildInventory(fixture.env, NOW);
+    const remote = await buildInventory(fixture.env, { now: NOW });
 
     assert.equal(local.counts.total, 4);
     assert.equal(remote.counts.total, 4);
@@ -198,6 +219,7 @@ test('the Pages API returns the same inventory as the local Node API', async () 
 
     delete local.generatedAt;
     delete remote.generatedAt;
+    delete remote.siteId;
     assert.deepEqual(remote, local);
 
     const xc90 = remote.new[0];
@@ -214,6 +236,117 @@ test('NEW_SOURCE_IDS stays in step with config/site.json', () => {
   const config = JSON.parse(fs.readFileSync(new URL('../config/site.json', import.meta.url), 'utf8'));
   const childIds = config.crawl.sources.filter((source) => source.subsetOf).map((source) => source.id);
   assert.deepEqual(NEW_SOURCE_IDS, childIds);
+});
+
+test('every read is scoped to one store, and the registry lists all tracked stores', async () => {
+  const fixture = createFixture();
+  try {
+    const rival = {
+      vin: 'YV1AAAA0000000002',
+      year: 2025,
+      make: 'Volvo',
+      model: 'XC90',
+      title: '2025 Volvo XC90',
+      condition: 'Used',
+      price: 48000,
+      priceText: '$48,000',
+      sources: [],
+      detailUrl: 'https://competitor.test/1',
+    };
+    fixture.sqlite
+      .prepare(
+        `INSERT INTO vehicles (site_id, vin, first_seen_at, last_seen_at, last_poll_id, missing_polls, removed_at, record_json)
+         VALUES (?, ?, ?, ?, ?, 0, NULL, ?)`,
+      )
+      .run(
+        'baton-rouge',
+        rival.vin,
+        '2026-11-01T00:00:00.000Z',
+        '2026-11-01T00:00:00.000Z',
+        1,
+        JSON.stringify(rival),
+      );
+    fixture.sqlite
+      .prepare(
+        `INSERT INTO events (site_id, id, poll_id, vin, type, created_at, priority, message, url, payload_json, seen_at, dismissed_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, '{}', NULL, NULL)`,
+      )
+      .run('baton-rouge', 99, 99, rival.vin, 'NEW_LISTING', '2026-11-02T00:00:00.000Z', 80, 'Competitor listing');
+    fixture.sqlite
+      .prepare('INSERT INTO first_prices (site_id, vin, price) VALUES (?, ?, ?)')
+      .run('baton-rouge', rival.vin, 52000);
+    fixture.sqlite
+      .prepare(
+        'INSERT INTO polls (site_id, id, trigger, started_at, finished_at, status, vehicles_seen) VALUES (?, ?, ?, ?, ?, ?, ?)',
+      )
+      .run('baton-rouge', 99, 'capture', '2026-11-02T00:00:00.000Z', '2026-11-02T00:00:00.000Z', 'ok', 1);
+
+    const home = await buildInventory(fixture.env, { now: NOW });
+    assert.equal(home.counts.total, 4, 'a competitor VIN cannot leak into the home store');
+
+    const competitor = await buildInventory(fixture.env, { siteId: 'baton-rouge', now: NOW });
+    assert.equal(competitor.counts.total, 1);
+    assert.equal(competitor.counts.preOwned, 1, 'a captured used condition is trusted as-is');
+    assert.equal(competitor.preOwned[0].firstPrice, 52000);
+
+    const routed = await inventoryRoute({
+      request: new Request('https://dash.test/api/inventory?site=baton-rouge'),
+      env: fixture.env,
+    });
+    assert.equal(routed.status, 200);
+    assert.equal((await routed.json()).counts.total, 1);
+
+    const unknownSite = await inventoryRoute({
+      request: new Request('https://dash.test/api/inventory?site=carvana'),
+      env: fixture.env,
+    });
+    assert.equal(unknownSite.status, 404);
+
+    const competitorFeed = await changesRoute({
+      request: new Request('https://dash.test/api/changes?site=baton-rouge'),
+      env: fixture.env,
+    });
+    const competitorFeedBody = await competitorFeed.json();
+    assert.equal(competitorFeedBody.count, 1);
+    assert.equal(competitorFeedBody.unseenCount, 1);
+
+    // Marking the competitor feed seen must not touch the home store's unseen count.
+    await seenRoute({
+      request: new Request('https://dash.test/api/seen?site=baton-rouge', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ all: true }),
+      }),
+      env: fixture.env,
+    });
+    const homeFeed = await changesRoute({
+      request: new Request('https://dash.test/api/changes'),
+      env: fixture.env,
+    });
+    assert.equal((await homeFeed.json()).unseenCount, 2);
+
+    const registry = await sitesRoute({
+      request: new Request('https://dash.test/api/sites'),
+      env: fixture.env,
+    });
+    const registryBody = await registry.json();
+    assert.equal(registryBody.sites.length, 3);
+    assert.equal(registryBody.defaultSiteId, 'giles');
+    const batonRouge = registryBody.sites.find((site) => site.id === 'baton-rouge');
+    assert.equal(batonRouge.hasData, true);
+    assert.equal(batonRouge.stats.vehicles, 1);
+    const bergeron = registryBody.sites.find((site) => site.id === 'bergeron');
+    assert.equal(bergeron.hasData, false);
+    assert.equal(bergeron.method, 'capture');
+
+    const refused = await sweepRoute({
+      request: new Request('https://dash.test/api/sweep?site=bergeron', { method: 'POST' }),
+      env: fixture.env,
+    });
+    assert.equal(refused.status, 409, 'capture-only stores are never crawled');
+  } finally {
+    fixture.cleanup();
+  }
 });
 
 test('GET /api/inventory serves the grouped inventory from D1', async () => {
@@ -377,6 +510,486 @@ test('non-GET requests are rejected by the read-only routes', async () => {
       });
       assert.equal(response.status, 405);
     }
+  } finally {
+    fixture.cleanup();
+  }
+});
+
+// A Dealer.com competitor page, shaped like the real Bergeron new-inventory HTML: the whole
+// listing lives in DDC.WS.state['ws-inv-data']['inventory-data-bus2'].WIS.
+function ddcVehicle({ vin, msrp, price, model = 'XC90', trim = 'B6 Plus 7-Seater', stock = '2602020' }) {
+  const dollars = (value) => `$${value.toLocaleString('en-US')}`;
+  return {
+    vin,
+    condition: 'New',
+    type: 'new',
+    year: 2026,
+    make: 'Volvo',
+    model,
+    trim,
+    title: ['2026 Volvo', `${model} ${trim} AWD`],
+    stockNumber: stock,
+    link: `/new/Volvo/2026-Volvo-${model}--${vin.toLowerCase()}.htm`,
+    status: 'live',
+    bodyStyle: 'SUV',
+    attributes: [
+      { name: 'stockNumber', label: 'Stock Number', value: stock },
+      { name: 'exteriorColor', value: 'Vapour Grey' },
+    ],
+    trackingAttributes: [{ name: 'exteriorColor', value: 'Vapour Grey' }],
+    trackingPricing: { internetPrice: msrp.toLocaleString('en-US'), askingPrice: '0' },
+    pricing: {
+      retailPrice: dollars(msrp),
+      dprice: [
+        { label: 'MSRP', type: 'MIDDLE', typeClass: 'msrp', value: dollars(msrp) },
+        { label: 'Dealer Fees', type: '+', typeClass: 'ABCRule', value: '$459' },
+        { label: 'Price', type: 'TOTAL', typeClass: 'internetPrice', value: dollars(msrp) },
+        {
+          label: 'Bergeron Price',
+          type: 'SIF',
+          typeClass: 'SIFRule',
+          value: dollars(price),
+          isFinalPrice: true,
+        },
+      ],
+    },
+    images: [{ uri: 'https://pictures.dealer.com/b/bergeronvolvovcna/1992/examplex.jpg' }],
+  };
+}
+
+function ddcPage(vehicles, { totalCount = vehicles.length, pageSize = 24, pageStart = 0 } = {}) {
+  const payload = {
+    moreRequestData: { pageAlias: 'INVENTORY_LISTING_DEFAULT_AUTO_NEW', siteId: 'bergeronvolvovcna' },
+    WIS: { pageInfo: { totalCount, pageSize, pageStart }, inventory: vehicles },
+  };
+  return `<!doctype html><html><body><script>
+DDC.WS.state['ws-inv-data'] = DDC.WS.state['ws-inv-data'] || {};
+DDC.WS.state['ws-inv-data']['inventory-data-bus2'] = ${JSON.stringify(payload)};
+</script></body></html>`;
+}
+
+test('a captured competitor page updates only that store, and a partial page never marks cars sold', async () => {
+  const fixture = createFixture();
+  const xc90 = ddcVehicle({ vin: 'YV4062PE8T1478433', msrp: 71354, price: 69854 });
+  const xc60 = ddcVehicle({
+    vin: 'YV4062PE2T1499813',
+    msrp: 65000,
+    price: 64000,
+    model: 'XC60',
+    trim: 'B5 Core',
+    stock: '2603550',
+  });
+
+  try {
+    const first = await captureRoute({
+      request: new Request('https://dash.test/api/capture?site=bergeron', {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/html' },
+        body: ddcPage([xc90, xc60], { totalCount: 109 }),
+      }),
+      env: fixture.env,
+    });
+    assert.equal(first.status, 200);
+    const firstBody = await first.json();
+    assert.equal(firstBody.ok, true);
+    assert.equal(firstBody.total, 2);
+    assert.equal(firstBody.totalCount, 109);
+    assert.equal(firstBody.complete, false);
+    assert.equal(firstBody.removalsAllowed, false, 'one page of a 109-car site proves nothing');
+
+    const captured = await buildInventory(fixture.env, { siteId: 'bergeron', now: NOW });
+    assert.equal(captured.counts.total, 2);
+    assert.equal(captured.counts.new, 2, 'published New condition is trusted for a capture-only store');
+    const capturedXc90 = captured.new.find((row) => row.vin === xc90.vin);
+    assert.equal(capturedXc90.price, 69854, 'the price the site marks final wins over its Price total');
+    assert.equal(capturedXc90.msrp, 71354);
+    assert.equal(capturedXc90.condition, 'New');
+
+    const home = await buildInventory(fixture.env, { now: NOW });
+    assert.equal(home.counts.total, 4, 'a capture never touches the home store');
+
+    // A second capture covering everything the site advertises earns removal detection and
+    // sees the price drop.
+    const second = await captureRoute({
+      request: new Request('https://dash.test/api/capture?site=bergeron', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          pages: [
+            {
+              url: 'https://www.bergeronvolvocars.com/new-inventory/index.htm',
+              html: ddcPage([ddcVehicle({ vin: xc90.vin, msrp: 71354, price: 68000 }), xc60], {
+                totalCount: 2,
+              }),
+            },
+          ],
+        }),
+      }),
+      env: fixture.env,
+    });
+    assert.equal(second.status, 200);
+    const secondBody = await second.json();
+    assert.equal(secondBody.complete, true);
+    assert.equal(secondBody.removalsAllowed, true);
+    assert.equal(secondBody.diff.priceChanges, 1);
+
+    const events = fixture.sqlite
+      .prepare("SELECT type, message FROM events WHERE site_id = 'bergeron' ORDER BY id")
+      .all();
+    assert.equal(events.filter((event) => event.type === 'PRICE_CHANGED').length, 1);
+    assert.match(events.find((event) => event.type === 'PRICE_CHANGED').message, /\$69,854 → \$68,000/);
+
+    const poll = fixture.sqlite
+      .prepare("SELECT status, trigger, extraction_layer, pagination_json FROM polls WHERE site_id = 'bergeron' ORDER BY id DESC LIMIT 1")
+      .get();
+    assert.equal(poll.status, 'ok');
+    assert.equal(poll.trigger, 'capture');
+    assert.equal(poll.extraction_layer, 'embedded');
+    assert.equal(JSON.parse(poll.pagination_json).removalsAllowed, true);
+  } finally {
+    fixture.cleanup();
+  }
+});
+
+test('the capture endpoint refuses crawled stores, empty bodies, and junk pages', async () => {
+  const fixture = createFixture();
+  try {
+    const home = await captureRoute({
+      request: new Request('https://dash.test/api/capture', { method: 'POST', body: '<html></html>' }),
+      env: fixture.env,
+    });
+    assert.equal(home.status, 409, 'the home store is swept, not captured');
+
+    const empty = await captureRoute({
+      request: new Request('https://dash.test/api/capture?site=bergeron', { method: 'POST', body: '   ' }),
+      env: fixture.env,
+    });
+    assert.equal(empty.status, 400);
+
+    const unknownSite = await captureRoute({
+      request: new Request('https://dash.test/api/capture?site=carvana', { method: 'POST', body: 'x' }),
+      env: fixture.env,
+    });
+    assert.equal(unknownSite.status, 404);
+
+    const blocked = await captureRoute({
+      request: new Request('https://dash.test/api/capture?site=bergeron', {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/html' },
+        body: '<html><body>Access Denied</body></html>',
+      }),
+      env: fixture.env,
+    });
+    assert.equal(blocked.status, 422, 'a block page is never recorded as empty inventory');
+    const blockedBody = await blocked.json();
+    assert.equal(blockedBody.ok, false);
+    assert.equal(blockedBody.total, 0);
+
+    const failedPoll = fixture.sqlite
+      .prepare("SELECT status, error FROM polls WHERE site_id = 'bergeron' ORDER BY id DESC LIMIT 1")
+      .get();
+    assert.equal(failedPoll.status, 'failed');
+    assert.match(failedPoll.error, /zero vehicles/);
+    const failure = fixture.sqlite
+      .prepare("SELECT type FROM events WHERE site_id = 'bergeron' ORDER BY id DESC LIMIT 1")
+      .get();
+    assert.equal(failure.type, 'SCRAPE_FAILED');
+
+    const get = await captureRoute({
+      request: new Request('https://dash.test/api/capture?site=bergeron'),
+      env: fixture.env,
+    });
+    assert.equal(get.status, 405);
+  } finally {
+    fixture.cleanup();
+  }
+});
+
+// Baton Rouge runs on Team Velocity, not Dealer.com: each vehicle is a schema.org Vehicle
+// block and the page declares the listing size in an ItemList.
+function brVehicle({
+  vin,
+  model = 'XC40',
+  trim = 'Plus',
+  year = 2026,
+  price = 39900,
+  stock = 'TT15462',
+  availability = 'InStock',
+}) {
+  const url = `https://www.volvocarsbatonrouge.com/viewdetails/new/${vin.toLowerCase()}/${year}-volvo-${model
+    .toLowerCase()
+    .replace(/\s+/g, '-')}-sport-utility`;
+  return {
+    '@context': 'https://schema.org',
+    '@type': 'Vehicle',
+    '@id': `${url}#vehicle`,
+    url,
+    itemCondition: 'https://schema.org/NewCondition',
+    vehicleIdentificationNumber: vin,
+    productID: vin,
+    vehicleModelDate: String(year),
+    model,
+    sku: stock,
+    brand: { '@type': 'Brand', name: 'Volvo' },
+    vehicleConfiguration: trim,
+    vehicleInteriorColor: 'N/A',
+    vehicleTransmission: 'Automatic',
+    color: 'Vapour Grey Metallic',
+    image: { '@type': 'ImageObject', contentUrl: 'https://content.homenetiol.com/x.jpg', fileFormat: '.jpg' },
+    offers: {
+      '@type': 'Offer',
+      url,
+      price: String(price),
+      priceCurrency: 'USD',
+      availability: `https://schema.org/${availability}`,
+      itemCondition: 'https://schema.org/NewCondition',
+      seller: { '@id': 'https://www.volvocarsbatonrouge.com/#autodealer' },
+    },
+    name: `New ${year} Volvo ${model} ${trim}`,
+    description: `New ${year} Volvo ${model} ${trim} for sale in Baton Rouge, LA. VIN ${vin}, stock ${stock}.`,
+  };
+}
+
+function brPage(vehicles, { total = vehicles.length, declared = null } = {}) {
+  const blocks = vehicles.map(
+    (vehicle) => `<script type="application/ld+json">${JSON.stringify(vehicle)}</script>`,
+  );
+  if (declared != null) {
+    blocks.unshift(
+      `<script type="application/ld+json">${JSON.stringify({
+        '@context': 'https://schema.org',
+        '@type': 'CollectionPage',
+        '@id': 'https://www.volvocarsbatonrouge.com/inventory/new#collectionpage',
+        url: 'https://www.volvocarsbatonrouge.com/inventory/new',
+        name: 'New Volvo for Sale or Lease in Baton Rouge, LA',
+        description: `Browse ${declared} total new Volvo vehicles for sale at Volvo Cars Baton Rouge, LA.`,
+        mainEntity: { '@id': 'https://www.volvocarsbatonrouge.com/inventory/new#inventory-list' },
+      })}</script>`,
+    );
+  }
+  const list = {
+    '@context': 'https://schema.org',
+    '@type': 'ItemList',
+    '@id': 'https://www.volvocarsbatonrouge.com/inventory/new#inventory-list',
+    numberOfItems: total,
+    itemListElement: vehicles.map((vehicle, index) => ({
+      '@type': 'ListItem',
+      position: index + 1,
+      item: { '@id': vehicle['@id'] },
+    })),
+  };
+  blocks.push(`<script type="application/ld+json">${JSON.stringify(list)}</script>`);
+  return `<!doctype html><html><body>${blocks.join('')}</body></html>`;
+}
+
+test('a JSON-LD capture fills Baton Rouge and trusts only the declared listing size', async () => {
+  const fixture = createFixture();
+  const xc40Vin = 'YV4K92UC4T2888370';
+  const xc60Vin = 'YV4M22RJ5V1570206';
+  const xc40 = brVehicle({ vin: xc40Vin, price: 39900 });
+  const xc60 = brVehicle({
+    vin: xc60Vin,
+    model: 'XC60',
+    trim: 'Core',
+    year: 2027,
+    price: 48758,
+    stock: 'TV15101',
+  });
+
+  try {
+    const first = await captureRoute({
+      request: new Request('https://dash.test/api/capture?site=baton-rouge', {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/html' },
+        body: brPage([xc40, xc60], { total: 2 }),
+      }),
+      env: fixture.env,
+    });
+    assert.equal(first.status, 200);
+    const firstBody = await first.json();
+    assert.equal(firstBody.total, 2);
+    assert.equal(
+      firstBody.complete,
+      false,
+      'an ItemList counts what that render served: Baton Rouge shows 7 rows but advertises 80',
+    );
+    assert.equal(firstBody.removalsAllowed, false);
+    assert.equal(firstBody.totalSource, 'page-render');
+
+    const inventory = await buildInventory(fixture.env, { siteId: 'baton-rouge', now: NOW });
+    assert.equal(inventory.counts.new, 2);
+    const row = inventory.new.find((entry) => entry.vin === xc40Vin);
+    assert.equal(row.price, 39900);
+    assert.equal(row.model, 'XC40');
+    assert.equal(row.trim, 'Plus');
+    assert.equal(row.stock, 'TT15462');
+    assert.match(row.detailUrl, /\/viewdetails\/new\/yv4k92uc4t2888370\//);
+
+    const stored = JSON.parse(
+      fixture.sqlite
+        .prepare(`SELECT record_json FROM vehicles WHERE site_id = 'baton-rouge' AND vin = ?`)
+        .get(xc40Vin).record_json,
+    );
+    assert.equal(stored.condition, 'New');
+    assert.equal(stored.status, 'On The Lot', 'schema.org InStock reads as on the lot');
+    assert.equal(stored.interiorColor, null, '"N/A" is not a colour');
+    assert.match(stored.imageUrl, /^https:\/\/content\.homenetiol\.com\/x\.jpg$/);
+
+    const poll = fixture.sqlite
+      .prepare("SELECT extraction_layer FROM polls WHERE site_id = 'baton-rouge' ORDER BY id DESC LIMIT 1")
+      .get();
+    assert.equal(poll.extraction_layer, 'jsonld');
+
+    // The caller can name the count the page shows; only a capture holding that many VINs
+    // becomes complete.
+    const declared = await captureRoute({
+      request: new Request('https://dash.test/api/capture?site=baton-rouge&total=2', {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/html' },
+        body: brPage([xc40, xc60], { total: 2 }),
+      }),
+      env: fixture.env,
+    });
+    const declaredBody = await declared.json();
+    assert.equal(declaredBody.complete, true);
+    assert.equal(declaredBody.totalSource, 'requested');
+
+    // The page states "Browse 80 total new Volvo vehicles" while rendering 7: that stated total
+    // governs completeness, and a smaller hand-passed total never overrides it.
+    const declaredPage = await captureRoute({
+      request: new Request('https://dash.test/api/capture?site=baton-rouge&total=2', {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/html' },
+        body: brPage([xc40, xc60], { total: 2, declared: 80 }),
+      }),
+      env: fixture.env,
+    });
+    const declaredPageBody = await declaredPage.json();
+    assert.equal(declaredPageBody.totalCount, 80);
+    assert.equal(declaredPageBody.totalSource, 'page-declared');
+    assert.equal(declaredPageBody.complete, false, '7 of 80 is not a complete snapshot');
+
+    const badTotal = await captureRoute({
+      request: new Request('https://dash.test/api/capture?site=baton-rouge&total=abc', {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/html' },
+        body: brPage([xc40, xc60], { total: 2 }),
+      }),
+      env: fixture.env,
+    });
+    assert.equal(badTotal.status, 400);
+
+    // A page that advertises 60 vehicles while carrying two is a partial capture: prices move,
+    // nothing is ever marked sold.
+    const partial = await captureRoute({
+      request: new Request('https://dash.test/api/capture?site=baton-rouge', {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/html' },
+        body: brPage([xc40], { total: 60 }),
+      }),
+      env: fixture.env,
+    });
+    const partialBody = await partial.json();
+    assert.equal(partialBody.complete, false);
+    assert.equal(partialBody.removalsAllowed, false);
+    assert.equal(
+      (await buildInventory(fixture.env, { siteId: 'baton-rouge', now: NOW })).counts.total,
+      2,
+      'a partial capture never retires the vehicles it did not see',
+    );
+  } finally {
+    fixture.cleanup();
+  }
+});
+
+// Baton Rouge's real listings are card pages: one model per page, each card a
+// div[data-itemid] with a data-vin, a VDP link and a price block.
+function brSrpVehicle({
+  vin,
+  title = '2026 Volvo XC60 B5 AWD Plus',
+  price = 51282,
+  msrp = 58905,
+  slug = '2026-volvo-xc60-sport-utility',
+}) {
+  const lower = vin.toLowerCase();
+  return `<div data-itemid="Volvo-XC60-Plus-${vin}" data-ccode="" class="clean-design-srp-card">
+<a href="https://www.volvocarsbatonrouge.com/viewdetails/new/${lower}/${slug}?type=cash" class="srp-vehicle-box">
+<img src="https://content.homenetiol.com/x.jpg" class="img-fluid srp-vehiclebox-image" title="${title}">
+<em class="primaryicon-options-btn-new info-icon-css" data-vin="${vin}" tabindex="0"></em>
+<h2 class="mb-0 vehiclebox-title-main"> ${title} </h2>
+<div id="${lower}-price-summary-value" class="">${msrp.toLocaleString('en-US')}</div>
+<div id="cta-params-${vin}" data-cta-params="{&quot;priceLabel&quot;:&quot;Your Price&quot;,&quot;priceValue&quot;:${price}.0}"></div>
+</a></div>`;
+}
+
+function brSrpPage(cards, { total = cards.length } = {}) {
+  return `<!doctype html><html><body><div class="vehicle_results_block"><div class="vehicle_results_label">Results: ${total} Vehicles</div></div><div class="srp-vehicles-container">${cards.join('')}</div></body></html>`;
+}
+
+test('a model page capture reads the cards, and only a store-wide total can report removals', async () => {
+  const fixture = createFixture();
+  const xc60Vin = 'YV4M12RC1T1481461';
+  const xc60Page = brSrpPage([
+    brSrpVehicle({ vin: xc60Vin, price: 51282, msrp: 58905 }),
+    brSrpVehicle({ vin: 'YV4M12RC9T1454928', title: '2026 Volvo XC60 B5 AWD Core', price: 50100, msrp: 58000 }),
+  ]);
+  const xc90Page = brSrpPage([
+    brSrpVehicle({
+      vin: 'YV4062PE5T1501747',
+      title: '2026 Volvo XC90 B5 AWD Plus',
+      price: 60286,
+      msrp: 68000,
+      slug: '2026-volvo-xc90-sport-utility',
+    }),
+  ]);
+  const xc60Url = 'https://www.volvocarsbatonrouge.com/inventory/new/volvo/xc60';
+
+  const post = (pages, query = '') =>
+    captureRoute({
+      request: new Request(`https://dash.test/api/capture?site=baton-rouge${query}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ pages }),
+      }),
+      env: fixture.env,
+    });
+
+  try {
+    const first = await post([{ url: xc60Url, html: xc60Page }]);
+    assert.equal(first.status, 200);
+    const firstBody = await first.json();
+    assert.equal(firstBody.total, 2);
+    assert.equal(firstBody.totalCount, 2, '"Results: 2 Vehicles" describes this page');
+    assert.equal(firstBody.complete, false, 'one model page is not the whole store');
+
+    const inventory = await buildInventory(fixture.env, { siteId: 'baton-rouge', now: NOW });
+    const row = inventory.new.find((entry) => entry.vin === xc60Vin);
+    assert.equal(row.price, 51282, 'the advertised CTA price, not the MSRP panel above it');
+    assert.equal(row.msrp, 58905);
+    assert.equal(row.model, 'XC60');
+    assert.equal(row.trim, 'B5 AWD Plus');
+    assert.match(row.detailUrl, /\/viewdetails\/new\/yv4m12rc1t1481461\//);
+
+    // The overview page states the store total (80) while carrying no cars of its own.
+    const withOverview = await post([
+      {
+        url: 'https://www.volvocarsbatonrouge.com/inventory/new/volvo',
+        html: brPage([], { declared: 80 }),
+      },
+      { url: xc60Url, html: xc60Page },
+      { url: 'https://www.volvocarsbatonrouge.com/inventory/new/volvo/xc90', html: xc90Page },
+    ]);
+    const overviewBody = await withOverview.json();
+    assert.equal(overviewBody.total, 3);
+    assert.equal(overviewBody.totalCount, 80);
+    assert.equal(overviewBody.totalSource, 'page-declared');
+    assert.equal(overviewBody.complete, false, '3 of 80 is not a complete store snapshot');
+
+    // Naming the store total by hand still demands that many distinct VINs.
+    const named = await post([{ url: xc60Url, html: xc60Page }], '&total=80');
+    const namedBody = await named.json();
+    assert.equal(namedBody.totalCount, 80);
+    assert.equal(namedBody.complete, false);
   } finally {
     fixture.cleanup();
   }

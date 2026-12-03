@@ -22,8 +22,8 @@
             </svg>
           </span>
           <div class="brand-text">
-            <strong>Giles Volvo Cars</strong>
-            <span>Inventory change monitor</span>
+            <strong id="brandName">Giles Volvo Cars</strong>
+            <span id="brandSub">Inventory change monitor</span>
           </div>
         </div>
         <div class="connection" id="connection">
@@ -36,7 +36,8 @@
     <main class="wrap">
       <section class="hero">
         <div class="hero-copy">
-          <span class="eyebrow">Dealer.com inventory · full sweep every 20 minutes</span>
+          <div class="site-tabs" id="siteTabs" role="tablist" aria-label="Tracked store"></div>
+          <span class="eyebrow" id="heroEyebrow">Dealer.com inventory · full sweep every 20 minutes</span>
           <h1 id="unseenHeadline">Loading inventory feed…</h1>
           <p id="lastSweep">No sweep recorded yet.</p>
           <div class="hero-actions">
@@ -175,6 +176,7 @@
           <ul class="bullets">
             <li><code>/all-inventory/index.htm</code>, <code>/new-inventory/index.htm</code>, <code>/used-inventory/index.htm</code> and their pagination links only.</li>
             <li><code>/api/</code> and <code>/apis/</code> are hard-blocked, as robots.txt requires.</li>
+            <li>Competitor stores are never crawled from the server; their pages are captured in a browser and pushed to the same database.</li>
             <li>Detail pages, lead forms, trade and finance tools are never requested.</li>
             <li>One request at a time with a 1&nbsp;second delay and an identifying User-Agent.</li>
             <li>A VIN is only marked sold after two consecutive clean polls miss it; a sweep under 70% of the previous count trips the breaker instead.</li>

@@ -1,0 +1,37 @@
+{
+  "defaultSiteId": "giles",
+  "sites": [
+    {
+      "id": "giles",
+      "label": "Giles Volvo Cars Lafayette",
+      "shortLabel": "Giles",
+      "role": "home",
+      "baseUrl": "https://www.gilesvolvocars.com",
+      "method": "crawl",
+      "status": "live",
+      "newSourceIds": ["new"]
+    },
+    {
+      "id": "baton-rouge",
+      "label": "Volvo Cars Baton Rouge",
+      "shortLabel": "Baton Rouge",
+      "role": "competitor",
+      "baseUrl": "https://www.volvocarsbatonrouge.com",
+      "method": "capture",
+      "status": "blocked",
+      "newSourceIds": [],
+      "note": "Akamai answers 403 to datacenter IPs, so this store is collected by browser capture rather than a server-side crawl."
+    },
+    {
+      "id": "bergeron",
+      "label": "Bergeron Volvo Cars",
+      "shortLabel": "Bergeron",
+      "role": "competitor",
+      "baseUrl": "https://www.bergeronvolvocars.com",
+      "method": "capture",
+      "status": "blocked",
+      "newSourceIds": [],
+      "note": "Akamai answers 429 to datacenter IPs, so this store is collected by browser capture rather than a server-side crawl."
+    }
+  ]
+}

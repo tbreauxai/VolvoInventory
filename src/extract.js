@@ -188,7 +188,9 @@ export function pickPriceEntry(entries, priceConfig) {
   const scored = entries
     .map((entry, index) => {
       let score = 0;
-      if (entry.isFinalPrice) score += 8;
+      // A price the site marks final always beats a generated "Price" total. Dealer.com sites
+      // disagree on the label (Giles Price, Bergeron Price), so isFinalPrice is the stable signal.
+      if (entry.isFinalPrice) score += 12;
       if (typeMatches(entry)) score += 4;
       if (labelMatches(entry)) score += 2;
       if (typeMatches(entry) && labelMatches(entry)) score += 2;
@@ -456,6 +458,19 @@ function collectJsonLdVehicles(doc, cfg) {
   return found;
 }
 
+// schema.org images come as a URL, an ImageObject, or an array of either.
+function jsonLdImage(item, direct) {
+  if (direct.imageUrl) return direct.imageUrl;
+  const image = Array.isArray(item.image) ? item.image[0] : item.image;
+  if (image && typeof image === 'object') return image.contentUrl || image.url || null;
+  return image;
+}
+
+function colorOrNull(value) {
+  const text = stringOrNull(value);
+  return text && !/^n\/?a$/i.test(text) ? text : null;
+}
+
 function mapJsonLdVehicle(item, pageUrl, config) {
   const cfg = config.extraction.jsonld;
   const offers = Array.isArray(item.offers) ? item.offers[0] : item.offers || {};
@@ -491,8 +506,8 @@ function mapJsonLdVehicle(item, pageUrl, config) {
     title: stringOrNull(direct.title),
     bodyStyle: stringOrNull(direct.bodyStyle),
     driveline: driveline || null,
-    exteriorColor: stringOrNull(direct.exteriorColor),
-    interiorColor: stringOrNull(direct.interiorColor),
+    exteriorColor: colorOrNull(direct.exteriorColor),
+    interiorColor: colorOrNull(direct.interiorColor),
     mileage: parseInteger(mileageValue),
     msrp: parseMoney(direct.msrp),
     msrpText: stringOrNull(direct.msrp),
@@ -503,7 +518,7 @@ function mapJsonLdVehicle(item, pageUrl, config) {
     statusRaw: direct.availability,
     condition,
     detailUrl: absoluteUrl(direct.detailUrl, pageUrl),
-    imageUrl: absoluteUrl(Array.isArray(item.image) ? item.image[0] : direct.imageUrl || item.image, pageUrl),
+    imageUrl: absoluteUrl(jsonLdImage(item, direct), pageUrl),
     extractionLayer: 'jsonld',
     extractionMeta: {},
   };
@@ -942,6 +957,8 @@ export function extractPageEmbeddedFast(html, pageUrl, config) {
               }
               const vehicles = [...merged.values()];
               const pageInfo = {
+                // Dealer.com advertises the store total, so this may authorize removals.
+                totalCountTrusted: true,
                 totalCount: parseInteger(getPath(data, marker.totalCountPath)),
                 pageStart: parseInteger(getPath(data, marker.pageStartPath)),
                 pageSize:
@@ -976,6 +993,197 @@ export function extractPageEmbeddedFast(html, pageUrl, config) {
     }
   }
   return null;
+}
+
+function decodeEntities(value) {
+  return String(value ?? '')
+    .replace(/&nbsp;/g, ' ')
+    .replace(/&amp;/g, '&')
+    .replace(/&quot;/g, '"')
+    .replace(/&#0?39;|&#x27;/gi, "'")
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>');
+}
+
+// Zero-DOM card scan for Team Velocity listing pages (Baton Rouge). Each vehicle is a
+// `div[data-itemid]` carrying a 17-character VIN, a VDP link, a title and a price block; the
+// page states its own size in `Results: N Vehicles`. Scanning beats parsing 500 KB with cheerio
+// inside a Worker's CPU budget.
+export function extractPageSrpFast(html, pageUrl, config) {
+  const text = String(html || '');
+  const cards = [...text.matchAll(/<div\b[^>]*\bdata-itemid="[^"]*"/g)];
+  if (!cards.length) return null;
+
+  const warnings = { invalidVin: 0, missingVin: 0 };
+  const merged = new Map();
+
+  for (let index = 0; index < cards.length; index += 1) {
+    const start = cards[index].index;
+    const end =
+      index + 1 < cards.length ? cards[index + 1].index : Math.min(text.length, start + 12000);
+    const card = text.slice(start, end);
+
+    const vin =
+      /\bdata-vin="([A-HJ-NPR-Z0-9]{17})"/.exec(card)?.[1] ||
+      /\bdata-itemid="[^"]*?([A-HJ-NPR-Z0-9]{17})"/.exec(card)?.[1];
+    if (!vin) {
+      warnings.missingVin += 1;
+      continue;
+    }
+
+    const title = /\bvehiclebox-title-main"[^>]*>([^<]+)</.exec(card)?.[1];
+    const href = /<a\b[^>]*\bhref="([^"]*\/viewdetails\/[^"]*)"/.exec(card)?.[1];
+    // The card shows an MSRP-ish panel and the advertised price the CTA uses; the CTA value wins.
+    const ctaPrice = /priceValue&quot;:([\d.]+)/.exec(card)?.[1];
+    const summaryPrice = /-price-summary-value"[^>]*>([\d,]+)</.exec(card)?.[1];
+    const image = /<img\b[^>]*\bsrc="(https:\/\/content\.[^"]+)"/.exec(card)?.[1];
+    const condition = /\/viewdetails\/(new|used|certified)\//i.exec(href || '')?.[1] || null;
+
+    const finalized = finalizeVehicle(
+      {
+        vin,
+        title: title ? normalizeWhitespace(decodeEntities(title)) : null,
+        price: ctaPrice ?? summaryPrice ?? null,
+        msrp: summaryPrice ?? null,
+        condition: condition ? condition[0].toUpperCase() + condition.slice(1).toLowerCase() : null,
+        detailUrl: href ?? null,
+        imageUrl: image ?? null,
+        extractionLayer: 'srpCards',
+        extractionMeta: {},
+      },
+      pageUrl,
+      config,
+      warnings,
+    );
+    if (finalized && !merged.has(finalized.vin)) {
+      merged.set(finalized.vin, { ...finalized, extraction: { primary: 'srpCards', used: ['srpCards'] } });
+    }
+  }
+
+  const vehicles = [...merged.values()];
+  if (!vehicles.length) return null;
+
+  // "Results: 13 Vehicles" is the size of this filtered listing, so it can authorize removals
+  // once a capture holds every model page.
+  const resultsLabel = /vehicle_results_label"[^>]*>\s*Results:\s*([\d,]+)\s+Vehicles?/i.exec(text);
+  const totalCount = resultsLabel ? parseInteger(resultsLabel[1]) : null;
+
+  return {
+    vehicles,
+    pageInfo: {
+      totalCount,
+      totalCountTrusted: totalCount != null,
+      totalCountSource: 'results-label',
+      pageStart: null,
+      pageSize: vehicles.length,
+    },
+    nextUrls: [],
+    primaryLayer: 'srpCards',
+    invalidVin: warnings.invalidVin,
+    layers: {
+      srpCards: {
+        count: vehicles.length,
+        invalidVin: warnings.invalidVin,
+        missingVin: warnings.missingVin,
+        errors: [],
+        fields: coverage(vehicles),
+        used: [{ cards: cards.length }],
+      },
+    },
+    errors: [],
+  };
+}
+
+// Zero-DOM JSON-LD scan for browser captures of sites that publish schema.org Vehicle data
+// instead of a Dealer.com payload. Reuses the same field mapping and VIN validation as the
+// cheerio layer, so a captured page lands in the same record shape as a swept one.
+export function extractPageJsonLdFast(html, pageUrl, config) {
+  const cfg = config.extraction?.jsonld;
+  if (!cfg) return null;
+
+  const blocks = [];
+  const scriptPattern = /<script\b[^>]*type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi;
+  for (const match of String(html).matchAll(scriptPattern)) {
+    const text = match[1].trim();
+    if (!text) continue;
+    try {
+      blocks.push(JSON.parse(text.replace(/^<!--/, '').replace(/-->$/, '')));
+    } catch {
+      // A malformed block is skipped; another block usually carries the listing.
+    }
+  }
+  if (!blocks.length) return null;
+
+  const warnings = { invalidVin: 0, missingVin: 0 };
+  const merged = new Map();
+  let renderedCount = null;
+  let declaredTotal = null;
+
+  const walk = (node, depth) => {
+    if (!node || typeof node !== 'object' || depth > 8) return;
+    if (Array.isArray(node)) {
+      for (const child of node) walk(child, depth + 1);
+      return;
+    }
+    const types = Array.isArray(node['@type']) ? node['@type'] : [node['@type']];
+    if (types.includes('ItemList') && renderedCount == null) {
+      const count = parseInteger(node.numberOfItems);
+      if (count != null) renderedCount = count;
+    }
+    // Some Team Velocity pages state the whole inventory in prose while rendering only a few
+    // cards, e.g. "Browse 80 total new Volvo vehicles for sale". That number is the store's,
+    // unlike the ItemList, which only counts this render.
+    if (declaredTotal == null && typeof node.description === 'string') {
+      const match = node.description.match(/([\d,]+)\s+total\s+(?:[a-z-]+\s+){0,3}vehicles/i);
+      const count = match ? parseInteger(match[1]) : null;
+      if (count != null) declaredTotal = count;
+    }
+    if (looksLikeVehicleNode(node)) {
+      const finalized = finalizeVehicle(
+        mapJsonLdVehicle(unwrapJsonLdItem(node), pageUrl, config),
+        pageUrl,
+        config,
+        warnings,
+      );
+      if (finalized && !merged.has(finalized.vin)) {
+        merged.set(finalized.vin, { ...finalized, extraction: { primary: 'jsonld', used: ['jsonld'] } });
+      }
+      return;
+    }
+    for (const value of Object.values(node)) walk(value, depth + 1);
+  };
+  for (const block of blocks) walk(block, 0);
+
+  const vehicles = [...merged.values()];
+  // An overview page may state the store total without listing a single car, so it still counts.
+  if (!vehicles.length && declaredTotal == null) return null;
+
+  return {
+    vehicles,
+    // A stated total covers the whole store; an ItemList only covers what this render served.
+    pageInfo: {
+      totalCount: declaredTotal ?? renderedCount,
+      totalCountTrusted: declaredTotal != null,
+      totalCountSource: declaredTotal != null ? 'collection-page' : 'item-list',
+      renderTotal: renderedCount,
+      pageStart: null,
+      pageSize: vehicles.length || null,
+    },
+    nextUrls: [],
+    primaryLayer: 'jsonld',
+    invalidVin: warnings.invalidVin,
+    layers: {
+      jsonld: {
+        count: vehicles.length,
+        invalidVin: warnings.invalidVin,
+        missingVin: warnings.missingVin,
+        errors: [],
+        fields: coverage(vehicles),
+        used: [{ blocks: blocks.length }],
+      },
+    },
+    errors: [],
+  };
 }
 
 export function diagnosePage(html, pageUrl, config) {

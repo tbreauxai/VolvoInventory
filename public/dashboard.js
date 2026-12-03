@@ -17,9 +17,23 @@ const state = {
   searchQuery: '',
   loading: false,
   error: null,
+  sites: [],
+  siteId: 'giles',
 };
 
 const pull = { running: false, message: '', timer: null };
+
+function currentSite() {
+  return state.sites.find((site) => site.id === state.siteId) || null;
+}
+
+// Every API call carries the store, so one dashboard can hold the home store and its
+// competitors without mixing their VINs.
+function withSite(path) {
+  const url = new URL(path, window.location.origin);
+  url.searchParams.set('site', state.siteId);
+  return `${url.pathname}${url.search}`;
+}
 
 const $ = (id) => document.getElementById(id);
 const numberFmt = new Intl.NumberFormat('en-US');
@@ -298,7 +312,9 @@ function renderFeed() {
     empty.hidden = false;
     empty.textContent = state.items.length
       ? 'No events match this filter.'
-      : 'No changes recorded yet. New listings, price moves, status changes and sales will appear here after a sweep.';
+      : currentSite()?.role === 'competitor'
+        ? 'No competitor changes captured yet. This store is collected in the browser, so the feed fills the first time its inventory is captured.'
+        : 'No changes recorded yet. New listings, price moves, status changes and sales will appear here after a sweep.';
   } else {
     empty.hidden = true;
   }
@@ -614,9 +630,14 @@ function renderInventory() {
   }
 
   const counts = inventory.counts || {};
-  subtitle.textContent = `As of ${relativeTime(inventory.generatedAt)} · ${numberFmt.format(
-    counts.total || 0,
-  )} vehicles`;
+  const csvLink = $('inventoryCsv');
+  if (csvLink) csvLink.href = withSite('/api/inventory.csv');
+  subtitle.textContent =
+    counts.total || 0
+      ? `As of ${relativeTime(inventory.generatedAt)} · ${numberFmt.format(counts.total)} vehicles`
+      : currentSite()?.role === 'competitor'
+        ? 'Nothing captured for this store yet.'
+        : 'No vehicles stored yet.';
   $('inventoryNewCount').textContent = numberFmt.format(counts.new || 0);
   $('inventoryLoanerCount').textContent = numberFmt.format(counts.loaner || 0);
   $('inventoryPreCount').textContent = numberFmt.format(counts.preOwned || 0);
@@ -633,6 +654,18 @@ function renderInventory() {
 function renderPull() {
   const button = $('pullBtn');
   if (!button) return;
+  const site = currentSite();
+  if (site && site.method !== 'crawl') {
+    button.disabled = true;
+    button.textContent = 'Browser capture';
+    const captureHint = $('pullHint');
+    if (captureHint) {
+      captureHint.textContent =
+        site.note ||
+        'This store is collected in the browser, not by a server-side crawl. Its data appears here after the first capture.';
+    }
+    return;
+  }
   const scheduler = state.health?.scheduler;
   const running = pull.running || Boolean(scheduler?.running);
   button.disabled = running;
@@ -649,7 +682,7 @@ async function checkSweep() {
   pull.timer = null;
   let health;
   try {
-    health = await api('/api/health');
+    health = await api(withSite('/api/health'));
   } catch (error) {
     pull.running = false;
     pull.message = `Lost contact with the watcher: ${error.message}`;
@@ -688,7 +721,7 @@ async function startPull() {
   renderPull();
 
   try {
-    await api('/api/sweep', { method: 'POST' });
+    await api(withSite('/api/sweep'), { method: 'POST' });
     pull.message = 'Sweep running — it continues if you close this page.';
   } catch (error) {
     if (/already running/i.test(error.message)) {
@@ -705,7 +738,120 @@ async function startPull() {
   watchSweep();
 }
 
+function renderSiteTabs() {
+  const container = $('siteTabs');
+  if (!container) return;
+  container.textContent = '';
+
+  for (const site of state.sites) {
+    const button = el('button', {
+      type: 'button',
+      className: 'chip',
+      role: 'tab',
+      'aria-selected': String(site.id === state.siteId),
+      title: site.note || site.label,
+    });
+    button.append(document.createTextNode(site.shortLabel || site.label));
+    const badge = site.stats?.unseen
+      ? String(site.stats.unseen)
+      : site.role === 'competitor' && !site.hasData
+        ? 'new'
+        : '';
+    if (badge) button.append(el('span', { className: 'count', textContent: badge }));
+    button.addEventListener('click', () => selectSite(site.id));
+    container.append(button);
+  }
+}
+
+function renderSiteHeader() {
+  const site = currentSite();
+  const name = $('brandName');
+  if (name) name.textContent = site ? site.label : 'Giles Volvo Cars';
+  const sub = $('brandSub');
+  if (sub) {
+    sub.textContent =
+      site && site.role === 'competitor' ? 'Competitor tracker' : 'Inventory change monitor';
+  }
+  const eyebrow = $('heroEyebrow');
+  if (eyebrow) {
+    eyebrow.textContent =
+      site && site.role === 'competitor'
+        ? `Competitor · ${site.method === 'capture' ? 'browser capture' : site.method}`
+        : 'Dealer.com inventory · full sweep every 20 minutes';
+  }
+}
+
+function resetView() {
+  state.items = [];
+  state.unseen = 0;
+  state.filter = 'ALL';
+  state.health = null;
+  state.inventory = null;
+  state.error = null;
+  state.searchQuery = '';
+  const input = $('searchInput');
+  if (input) input.value = '';
+}
+
+function selectSite(siteId) {
+  if (!siteId || siteId === state.siteId) return;
+  state.siteId = siteId;
+  try {
+    localStorage.setItem('watcher.site', siteId);
+  } catch {
+    // private mode: selection just does not persist
+  }
+  const address = new URL(window.location.href);
+  address.searchParams.set('site', siteId);
+  window.history.replaceState({}, '', address);
+  resetView();
+  renderSiteTabs();
+  renderSiteHeader();
+  renderAll();
+  load();
+}
+
+// The local Node server serves a single store and has no /api/sites, so a failed lookup falls
+// back to one implicit site instead of breaking the page.
+async function loadSites() {
+  try {
+    const result = await api('/api/sites');
+    state.sites = Array.isArray(result.sites) ? result.sites : [];
+    if (result.defaultSiteId) state.siteId = result.defaultSiteId;
+  } catch {
+    state.sites = [];
+  }
+
+  if (!state.sites.length) {
+    state.sites = [
+      {
+        id: 'giles',
+        label: 'Giles Volvo Cars',
+        shortLabel: 'Giles',
+        role: 'home',
+        method: 'crawl',
+        status: 'live',
+      },
+    ];
+    state.siteId = 'giles';
+    return;
+  }
+
+  const ids = state.sites.map((site) => site.id);
+  let stored = null;
+  try {
+    stored = localStorage.getItem('watcher.site');
+  } catch {
+    stored = null;
+  }
+  const requested = new URL(window.location.href).searchParams.get('site');
+  state.siteId = [requested, stored].find((id) => id && ids.includes(id)) || state.siteId;
+  if (!ids.includes(state.siteId)) state.siteId = ids[0];
+}
+
 function renderAll() {
+  renderSiteTabs();
+  renderSiteHeader();
   renderSummary();
   renderPull();
   renderFilters();
@@ -720,9 +866,9 @@ async function load({ quiet = false } = {}) {
   if (!quiet) setConnection('loading', 'Loading…');
 
   const [changesResult, healthResult, inventoryResult] = await Promise.allSettled([
-    api('/api/changes?limit=150'),
-    api('/api/health'),
-    api('/api/inventory'),
+    api(withSite('/api/changes?limit=150')),
+    api(withSite('/api/health')),
+    api(withSite('/api/inventory')),
   ]);
 
   if (changesResult.status === 'fulfilled') {
@@ -747,7 +893,7 @@ async function load({ quiet = false } = {}) {
 
 async function markSeen(ids) {
   try {
-    await api('/api/seen', { method: 'POST', body: JSON.stringify({ ids }) });
+    await api(withSite('/api/seen'), { method: 'POST', body: JSON.stringify({ ids }) });
     for (const item of state.items) {
       if (ids.includes(item.id)) item.seen = true;
     }
@@ -762,7 +908,10 @@ async function markSeen(ids) {
 
 async function markAllSeen() {
   try {
-    const result = await api('/api/seen', { method: 'POST', body: JSON.stringify({ all: true }) });
+    const result = await api(withSite('/api/seen'), {
+      method: 'POST',
+      body: JSON.stringify({ all: true }),
+    });
     state.unseen = result.unseenCount ?? 0;
     for (const item of state.items) item.seen = true;
     renderSummary();
@@ -775,7 +924,7 @@ async function markAllSeen() {
 
 async function dismissEvent(id) {
   try {
-    await api('/api/seen', { method: 'POST', body: JSON.stringify({ dismiss: [id] }) });
+    await api(withSite('/api/seen'), { method: 'POST', body: JSON.stringify({ dismiss: [id] }) });
     const dismissed = state.items.find((item) => item.id === id);
     if (dismissed && !dismissed.seen) state.unseen = Math.max(0, state.unseen - 1);
     state.items = state.items.filter((item) => item.id !== id);
@@ -810,5 +959,12 @@ if ('serviceWorker' in navigator) {
   navigator.serviceWorker.register('/sw.js').catch(() => {});
 }
 
-load();
+async function init() {
+  await loadSites();
+  renderSiteTabs();
+  renderSiteHeader();
+  await load();
+}
+
+init();
 setInterval(() => load({ quiet: true }), 20_000);

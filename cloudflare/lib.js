@@ -4,8 +4,15 @@
 // is a Pages Function reading Cloudflare D1. The row shaping deliberately reuses
 // `src/inventory.js`, so classification (new / loaner / pre-owned) and price history cannot
 // drift between the local Node API and the deployed dashboard.
+//
+// One D1 database holds every tracked store. `site_id` comes from config/sites.json and is
+// threaded through every query, so a competitor's VIN can never overwrite the home store's.
+import siteRegistry from '../config/sites.json' with { type: 'json' };
 import { inventoryRow } from '../src/inventory.js';
 import { nowIso } from '../src/util.js';
+
+export const SITES = siteRegistry.sites;
+export const DEFAULT_SITE_ID = siteRegistry.defaultSiteId || SITES[0].id;
 
 // Mirrors `crawl.sources` in config/site.json, where `new` is declared `subsetOf: "all"`.
 // A new-condition car listed only on all-inventory is therefore reported as a likely loaner.
@@ -14,6 +21,30 @@ export const NEW_SOURCE_IDS = ['new'];
 
 export const SITE_NAME = 'Giles Volvo Cars Lafayette';
 export const SERVICE_NAME = 'giles-inventory-watcher';
+
+export function getSite(siteId) {
+  return SITES.find((site) => site.id === siteId) || null;
+}
+
+// Sites collected by browser capture have no new-inventory SRP to compare against, so an
+// empty list tells `classifyCondition` to trust the published condition and call new cars new.
+function newSourceIdsFor(siteId) {
+  const site = getSite(siteId);
+  return site && Array.isArray(site.newSourceIds) ? site.newSourceIds : NEW_SOURCE_IDS;
+}
+
+// Returns the requested site id, the default when none was asked for, or null when the caller
+// named a store that is not in the registry (which the routes answer with 404).
+export function siteIdFromRequest(request) {
+  let raw = null;
+  try {
+    raw = request ? new URL(request.url).searchParams.get('site') : null;
+  } catch {
+    raw = null;
+  }
+  if (!raw) return DEFAULT_SITE_ID;
+  return getSite(raw) ? raw : null;
+}
 
 export function json(body, status = 200, headers = {}) {
   return new Response(JSON.stringify(body, null, 2), {
@@ -78,9 +109,12 @@ export function normalizePoll(row) {
   };
 }
 
-export async function unseenCount(db) {
+export async function unseenCount(db, siteId = DEFAULT_SITE_ID) {
   const row = await db
-    .prepare('SELECT COUNT(*) AS count FROM events WHERE seen_at IS NULL AND dismissed_at IS NULL')
+    .prepare(
+      'SELECT COUNT(*) AS count FROM events WHERE site_id = ? AND seen_at IS NULL AND dismissed_at IS NULL',
+    )
+    .bind(siteId)
     .first();
   return row ? Number(row.count) : 0;
 }
@@ -95,17 +129,18 @@ function compareRows(a, b) {
 }
 
 // Mirrors `collectInventory()` in src/inventory.js, with D1's async API instead of the
-// synchronous node:sqlite one.
-export async function buildInventory(env, now = nowIso()) {
+// synchronous node:sqlite one, scoped to a single store.
+export async function buildInventory(env, { siteId = DEFAULT_SITE_ID, now = nowIso() } = {}) {
   const db = env.DB;
   const [vehicleRows, eventRows, priceRows] = await Promise.all([
-    db.prepare('SELECT * FROM vehicles ORDER BY vin').all(),
+    db.prepare('SELECT * FROM vehicles WHERE site_id = ? ORDER BY vin').bind(siteId).all(),
     db
       .prepare(
-        "SELECT * FROM events WHERE type IN ('PRICE_CHANGED', 'STATUS_CHANGED', 'MILEAGE_CHANGED') ORDER BY id ASC",
+        "SELECT * FROM events WHERE site_id = ? AND type IN ('PRICE_CHANGED', 'STATUS_CHANGED', 'MILEAGE_CHANGED') ORDER BY id ASC",
       )
+      .bind(siteId)
       .all(),
-    db.prepare('SELECT vin, price FROM first_prices').all(),
+    db.prepare('SELECT vin, price FROM first_prices WHERE site_id = ?').bind(siteId).all(),
   ]);
 
   const changes = new Map();
@@ -123,6 +158,7 @@ export async function buildInventory(env, now = nowIso()) {
 
   const parsedNow = Date.parse(now);
   const nowMs = Number.isFinite(parsedNow) ? parsedNow : Date.now();
+  const newSourceIds = newSourceIdsFor(siteId);
 
   const rows = vehicleRows.results
     .map((row) => ({
@@ -135,7 +171,7 @@ export async function buildInventory(env, now = nowIso()) {
     .filter((vehicle) => !vehicle.removedAt)
     .map((vehicle) =>
       inventoryRow(vehicle, {
-        newSourceIds: NEW_SOURCE_IDS,
+        newSourceIds,
         changes: changes.get(vehicle.vin) || [],
         firstPrice: firstPrices.get(vehicle.vin) ?? null,
         nowMs,
@@ -149,6 +185,7 @@ export async function buildInventory(env, now = nowIso()) {
   const unknown = rows.filter((row) => row.group === 'unknown');
 
   return {
+    siteId,
     generatedAt: nowIso(),
     counts: {
       total: rows.length,

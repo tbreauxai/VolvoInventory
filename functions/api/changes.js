@@ -1,4 +1,4 @@
-import { json, normalizeEvent, unseenCount } from '../../cloudflare/lib.js';
+import { getSite, json, normalizeEvent, siteIdFromRequest, unseenCount } from '../../cloudflare/lib.js';
 
 const EVENT_TYPES = [
   'NEW_LISTING',
@@ -15,6 +15,9 @@ function flag(params, name) {
 }
 
 export async function onRequestGet({ request, env }) {
+  const siteId = siteIdFromRequest(request);
+  if (!siteId) return json({ error: 'Unknown site' }, 404);
+
   const url = new URL(request.url);
   const params = url.searchParams;
 
@@ -25,8 +28,8 @@ export async function onRequestGet({ request, env }) {
     .map((type) => type.trim().toUpperCase())
     .filter((type) => EVENT_TYPES.includes(type));
 
-  const clauses = ['1 = 1'];
-  const binds = [];
+  const clauses = ['site_id = ?'];
+  const binds = [siteId];
   if (Number.isFinite(sinceId)) {
     clauses.push('id > ?');
     binds.push(sinceId);
@@ -46,10 +49,11 @@ export async function onRequestGet({ request, env }) {
   const items = rows.results.map(normalizeEvent);
 
   return json({
+    site: getSite(siteId),
     items,
     count: items.length,
     latestId: items.reduce((max, item) => Math.max(max, item.id), Number.isFinite(sinceId) ? sinceId : 0),
-    unseenCount: await unseenCount(env.DB),
+    unseenCount: await unseenCount(env.DB, siteId),
     serverTime: new Date().toISOString(),
   });
 }
