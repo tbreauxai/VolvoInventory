@@ -3,8 +3,14 @@
   "name": "Giles Inventory Watcher",
   "version": "1.0.0",
   "description": "Unseen inventory changes from the local Giles Volvo Cars watcher service.",
-  "permissions": ["storage", "alarms", "notifications"],
-  "host_permissions": ["http://127.0.0.1/*", "http://localhost/*"],
+  "permissions": ["storage", "alarms", "notifications", "scripting", "tabs"],
+  "host_permissions": [
+    "http://127.0.0.1/*",
+    "http://localhost/*",
+    "https://volvoinventory.pages.dev/*",
+    "https://www.bergeronvolvocars.com/*",
+    "https://www.volvocarsbatonrouge.com/*"
+  ],
   "optional_host_permissions": ["http://*/*", "https://*/*"],
   "background": {
     "service_worker": "background.js",

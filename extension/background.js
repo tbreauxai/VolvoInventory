@@ -1,10 +1,13 @@
 import { getChanges, getSummary } from './lib/api.js';
+import { captureBatonRouge, captureBergeron, triggerGilesSweep } from './lib/capture.js';
 import { getLocal, getSettings, setLocal } from './lib/settings.js';
 import { formatMoney, typeLabel } from './lib/format.js';
 
 const ALARM = 'giles-inventory-poll';
 const NOTIFY_TARGETS_KEY = 'notificationTargets';
+const CLOUD_FALLBACK = 'https://volvoinventory.pages.dev';
 let refreshing = false;
+let pullingAll = false;
 
 function truncate(text, length = 180) {
   const value = String(text || '');
@@ -240,7 +243,61 @@ chrome.notifications.onClicked.addListener((notificationId) => {
   })();
 });
 
+async function pullAllStores() {
+  if (pullingAll) return { ok: false, error: 'Already running' };
+  pullingAll = true;
+  const settings = await getSettings();
+  const apiBase = /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/i.test(settings.serverUrl)
+    ? CLOUD_FALLBACK
+    : settings.serverUrl;
+
+  const setStep = (step) => setLocal('pullAllState', { running: true, step, error: null, summary: null });
+  await setStep('Starting all-store pull…');
+
+  const summary = [];
+  const errors = [];
+
+  try {
+    try {
+      await triggerGilesSweep(apiBase, setStep);
+      summary.push('Giles: sweep started');
+    } catch (e) {
+      errors.push(`Giles: ${e.message}`);
+    }
+
+    try {
+      const berg = await captureBergeron(apiBase, setStep);
+      summary.push(`Bergeron: ${berg.total ?? 0} VINs`);
+    } catch (e) {
+      errors.push(`Bergeron: ${e.message}`);
+    }
+
+    try {
+      const br = await captureBatonRouge(apiBase, setStep);
+      summary.push(`Baton Rouge: ${br.total ?? 0} VINs`);
+    } catch (e) {
+      errors.push(`Baton Rouge: ${e.message}`);
+    }
+
+    await setLocal('pullAllState', {
+      running: false,
+      step: null,
+      summary: summary.join(' · '),
+      error: errors.length ? errors.join(' | ') : null,
+      finishedAt: new Date().toISOString(),
+    });
+    await refresh();
+    return { ok: errors.length === 0, summary, errors };
+  } finally {
+    pullingAll = false;
+  }
+}
+
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  if (message?.type === 'pull-all-stores') {
+    pullAllStores().then(sendResponse);
+    return true;
+  }
   if (message?.type === 'refresh') {
     refresh().then(sendResponse);
     return true;

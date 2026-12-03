@@ -1,5 +1,5 @@
 import { getChanges, getSummary, markSeen } from './lib/api.js';
-import { getSettings } from './lib/settings.js';
+import { getLocal, getSettings } from './lib/settings.js';
 import { relativeTime, typeClass, typeLabel } from './lib/format.js';
 
 const $ = (id) => document.getElementById(id);
@@ -149,6 +149,40 @@ async function dismissEvent(id) {
   }
 }
 
+function renderPullState(pullState) {
+  const btn = $('pullAllBtn');
+  const banner = $('pullBanner');
+  if (!btn || !banner) return;
+  if (!pullState) {
+    btn.disabled = false;
+    btn.textContent = 'Pull all stores';
+    banner.hidden = true;
+    return;
+  }
+  btn.disabled = Boolean(pullState.running);
+  btn.textContent = pullState.running ? 'Pulling…' : 'Pull all stores';
+  const text = pullState.running
+    ? pullState.step || 'Pulling stores…'
+    : [pullState.summary, pullState.error].filter(Boolean).join(' · ');
+  banner.hidden = !text;
+  banner.className = `pull-banner${pullState.error && !pullState.running ? ' err' : ''}`;
+  banner.textContent = text;
+}
+
+$('pullAllBtn').addEventListener('click', () => {
+  renderPullState({ running: true, step: 'Starting all-store pull…' });
+  chrome.runtime.sendMessage({ type: 'pull-all-stores' }, () => {
+    void load();
+  });
+});
+
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area === 'local' && changes.pullAllState) {
+    renderPullState(changes.pullAllState.newValue);
+    if (!changes.pullAllState.newValue?.running) void load();
+  }
+});
+
 $('refreshBtn').addEventListener('click', () => load());
 $('markAllBtn').addEventListener('click', markAll);
 $('settingsBtn').addEventListener('click', () => chrome.runtime.openOptionsPage());
@@ -157,4 +191,5 @@ $('dashboardBtn').addEventListener('click', () => {
   if (state.settings) chrome.tabs.create({ url: state.settings.serverUrl });
 });
 
+getLocal('pullAllState', null).then(renderPullState);
 load();

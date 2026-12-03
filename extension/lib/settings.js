@@ -1,5 +1,5 @@
 export const DEFAULT_SETTINGS = {
-  serverUrl: 'http://127.0.0.1:4319',
+  serverUrl: 'https://volvoinventory.pages.dev',
   pollMinutes: 1,
   notifications: true,
   notifyTypes: {
