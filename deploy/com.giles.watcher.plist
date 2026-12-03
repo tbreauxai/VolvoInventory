@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.giles.watcher</string>
+
+  <!-- Homebrew on Apple Silicon uses /opt/homebrew/bin/node. -->
+  <key>ProgramArguments</key>
+  <array>
+    <string>/usr/local/bin/node</string>
+    <string>src/cli.js</string>
+    <string>serve</string>
+  </array>
+
+  <key>WorkingDirectory</key>
+  <string>/Users/Shared/giles-watcher</string>
+
+  <key>RunAtLoad</key>
+  <true/>
+
+  <!-- Keep it alive: restart on crash or kill, but not after a clean exit. -->
+  <key>KeepAlive</key>
+  <dict>
+    <key>SuccessfulExit</key>
+    <false/>
+  </dict>
+  <key>ThrottleInterval</key>
+  <integer>15</integer>
+
+  <!-- Rotated by deploy/newsyslog.giles-watcher.conf. -->
+  <key>StandardOutPath</key>
+  <string>/Users/Shared/giles-watcher/data/watcher.log</string>
+  <key>StandardErrorPath</key>
+  <string>/Users/Shared/giles-watcher/data/watcher.log</string>
+</dict>
+</plist>

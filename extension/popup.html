@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Giles Inventory Watcher</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <header class="head">
+      <span class="mark" aria-hidden="true">
+        <svg viewBox="0 0 32 32" width="17" height="17" fill="none">
+          <path d="M8 9.5 16 23l8-13.5" stroke="currentColor" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round" />
+        </svg>
+      </span>
+      <div class="head-text">
+        <strong>Inventory Watcher</strong>
+        <span id="serverLabel">127.0.0.1:4319</span>
+      </div>
+      <button class="icon-btn" id="settingsBtn" type="button" title="Options" aria-label="Options">⚙</button>
+    </header>
+
+    <div class="status" id="status" role="status">
+      <span class="dot" id="statusDot"></span>
+      <span id="statusText">Connecting…</span>
+      <span class="spacer"></span>
+      <span id="unseenLabel"></span>
+    </div>
+
+    <div class="toolbar">
+      <button class="btn" id="refreshBtn" type="button">Refresh</button>
+      <button class="btn btn-primary" id="markAllBtn" type="button">Mark all seen</button>
+    </div>
+
+    <div class="error" id="errorBox" hidden>
+      <strong>Cannot reach the watcher service</strong>
+      <p id="errorText"></p>
+      <p class="hint">Start it with <code>npm start</code>, then check the server URL in options.</p>
+      <button class="btn" id="errorOptionsBtn" type="button">Open options</button>
+    </div>
+
+    <ul class="list" id="list"></ul>
+    <div class="empty" id="empty" hidden>No changes recorded yet.</div>
+
+    <footer class="foot">
+      <button class="link" id="dashboardBtn" type="button">Open dashboard ↗</button>
+      <span class="muted" id="footNote">Updates every minute</span>
+    </footer>
+
+    <script type="module" src="popup.js"></script>
+  </body>
+</html>

@@ -1,0 +1,27 @@
+{
+  "name": "giles-inventory-watcher",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Polite inventory change watcher for Giles Volvo Cars (Dealer.com), with SQLite history, JSON API, dashboard and a Manifest V3 Chrome extension.",
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "scripts": {
+    "start": "node src/cli.js serve",
+    "serve": "node src/cli.js serve",
+    "sweep": "node src/cli.js sweep",
+    "recover": "node src/cli.js recover",
+    "verify": "node src/cli.js verify-pagination",
+    "diagnose": "node src/cli.js diagnose",
+    "list": "node src/cli.js list",
+    "prune": "node src/cli.js prune",
+    "drill": "node scripts/drill.js",
+    "pretest": "node scripts/make-icons.js",
+    "test": "node --test test/api.test.js test/diff.test.js test/extract.test.js test/extension.test.js test/http.test.js test/inventory.test.js test/prune.test.js test/sweep.test.js",
+    "icons": "node scripts/make-icons.js"
+  },
+  "dependencies": {
+    "cheerio": "^1.0.0"
+  }
+}

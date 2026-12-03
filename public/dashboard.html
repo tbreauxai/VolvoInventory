@@ -1,0 +1,166 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Giles Inventory Watcher</title>
+    <link rel="stylesheet" href="/dashboard.css" />
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="topbar-inner">
+        <div class="brand">
+          <span class="brand-mark" aria-hidden="true">
+            <svg viewBox="0 0 32 32" width="22" height="22" fill="none">
+              <path d="M8 9.5 16 23l8-13.5" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+          </span>
+          <div class="brand-text">
+            <strong>Giles Volvo Cars</strong>
+            <span>Inventory change monitor</span>
+          </div>
+        </div>
+        <div class="connection" id="connection">
+          <span class="dot" id="connectionDot"></span>
+          <span id="connectionText">Connecting…</span>
+        </div>
+      </div>
+    </header>
+
+    <main class="wrap">
+      <section class="hero">
+        <div class="hero-copy">
+          <span class="eyebrow">Dealer.com inventory · full sweep every 20 minutes</span>
+          <h1 id="unseenHeadline">Loading inventory feed…</h1>
+          <p id="lastSweep">No sweep recorded yet.</p>
+          <div class="hero-actions">
+            <button class="btn btn-pull" id="pullBtn" type="button">Pull fresh data</button>
+            <span class="hero-hint" id="pullHint">Starts a full sweep on the watcher service.</span>
+          </div>
+        </div>
+        <dl class="hero-stats">
+          <div>
+            <dt>Tracked vehicles</dt>
+            <dd id="statVehicles">—</dd>
+          </div>
+          <div>
+            <dt>Snapshots stored</dt>
+            <dd id="statSnapshots">—</dd>
+          </div>
+          <div>
+            <dt>Last sweep</dt>
+            <dd id="statPages">—</dd>
+          </div>
+          <div>
+            <dt>Scrape status</dt>
+            <dd id="statStatus">—</dd>
+          </div>
+        </dl>
+      </section>
+
+      <section class="panel feed-panel" aria-labelledby="feedTitle">
+        <div class="panel-head">
+          <div>
+            <h2 id="feedTitle">Change feed</h2>
+            <p class="muted" id="feedSubtitle">Newest first · click a vehicle to open its detail page</p>
+          </div>
+          <div class="panel-actions">
+            <button class="btn btn-ghost" id="refreshBtn" type="button">Refresh</button>
+            <button class="btn btn-primary" id="markAllBtn" type="button">Mark all seen</button>
+          </div>
+        </div>
+        <div class="filters" id="filters" role="tablist" aria-label="Filter events"></div>
+        <div class="feed-state" id="feedState" hidden></div>
+        <ul class="feed" id="feed"></ul>
+      </section>
+
+      <section class="panel inventory-panel" aria-labelledby="inventoryTitle">
+        <div class="panel-head">
+          <div>
+            <h2 id="inventoryTitle">Inventory</h2>
+            <p class="muted" id="inventorySubtitle">New and pre-owned from the last stored sweep.</p>
+          </div>
+          <div class="panel-actions">
+            <a class="btn btn-ghost" id="inventoryCsv" href="/api/inventory.csv">Download CSV</a>
+          </div>
+        </div>
+        <div class="inventory-groups">
+          <div>
+            <h3 class="inventory-heading">
+              New <span class="inventory-count" id="inventoryNewCount">—</span>
+            </h3>
+            <div class="table-scroll">
+              <table class="inventory-table" id="inventoryNewTable" aria-label="New inventory"></table>
+            </div>
+          </div>
+          <div>
+            <h3 class="inventory-heading">
+              Loaner (likely) <span class="inventory-count" id="inventoryLoanerCount">—</span>
+            </h3>
+            <p class="muted small inventory-hint">
+              New condition, in all inventory but not on the new-inventory SRP.
+            </p>
+            <div class="table-scroll">
+              <table class="inventory-table" id="inventoryLoanerTable" aria-label="Likely loaner inventory"></table>
+            </div>
+          </div>
+          <div>
+            <h3 class="inventory-heading">
+              Pre-owned <span class="inventory-count" id="inventoryPreCount">—</span>
+            </h3>
+            <div class="table-scroll">
+              <table class="inventory-table" id="inventoryPreTable" aria-label="Pre-owned inventory"></table>
+            </div>
+          </div>
+        </div>
+        <p class="muted small inventory-note" id="inventoryNote"></p>
+      </section>
+
+      <div class="grid">
+        <section class="panel health" aria-labelledby="healthTitle">
+          <div class="panel-head">
+            <h2 id="healthTitle">Scrape health</h2>
+            <span class="pill" id="pollPill">—</span>
+          </div>
+          <dl class="facts">
+            <div><dt>Pagination</dt><dd id="factPagination">—</dd></div>
+            <div><dt>Page size</dt><dd id="factPageSize">—</dd></div>
+            <div><dt>Extraction layer</dt><dd id="factLayer">—</dd></div>
+            <div><dt>Pages fetched</dt><dd id="factPages">—</dd></div>
+            <div><dt>Next sweep</dt><dd id="factNext">—</dd></div>
+            <div><dt>Next cleanup</dt><dd id="factPrune">—</dd></div>
+            <div><dt>User-Agent</dt><dd class="ua" id="factAgent">—</dd></div>
+          </dl>
+          <p class="error-line" id="pollError" hidden></p>
+          <table class="source-table" id="sourceTable" aria-label="Inventory sources"></table>
+          <details class="raw-block">
+            <summary>Raw HTML from the latest polls (debugging)</summary>
+            <ul id="rawList" class="raw-list"></ul>
+          </details>
+        </section>
+
+        <section class="panel about" aria-labelledby="aboutTitle">
+          <h2 id="aboutTitle">What this watcher reads</h2>
+          <ul class="bullets">
+            <li><code>/all-inventory/index.htm</code>, <code>/new-inventory/index.htm</code>, <code>/used-inventory/index.htm</code> and their pagination links only.</li>
+            <li><code>/api/</code> and <code>/apis/</code> are hard-blocked, as robots.txt requires.</li>
+            <li>Detail pages, lead forms, trade and finance tools are never requested.</li>
+            <li>One request at a time with a 1&nbsp;second delay and an identifying User-Agent.</li>
+            <li>A VIN is only marked sold after two consecutive clean polls miss it; a sweep under 70% of the previous count trips the breaker instead.</li>
+          </ul>
+          <h3>Recent sweeps</h3>
+          <ul class="poll-list" id="pollList"></ul>
+          <h3>API</h3>
+          <p class="muted small">The Chrome extension talks only to <code>/api/changes</code> and <code>/api/seen</code>. Same endpoints power this page.</p>
+        </section>
+      </div>
+
+      <footer class="footer">
+        <span>Local-only service · SQLite history · <span id="footerClock">—</span></span>
+        <button class="link-btn" id="reloadBtn" type="button">Reload</button>
+      </footer>
+    </main>
+
+    <script type="module" src="/dashboard.js"></script>
+  </body>
+</html>

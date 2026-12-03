@@ -1,0 +1,893 @@
+import * as cheerio from 'cheerio';
+import {
+  absoluteUrl,
+  firstValue,
+  formatMoney,
+  getPath,
+  normalizeStatusKey,
+  normalizeWhitespace,
+  parseInteger,
+  parseMoney,
+} from './util.js';
+
+export const CANONICAL_FIELDS = [
+  'vin',
+  'stock',
+  'year',
+  'make',
+  'model',
+  'trim',
+  'title',
+  'bodyStyle',
+  'driveline',
+  'exteriorColor',
+  'interiorColor',
+  'mileage',
+  'msrp',
+  'price',
+  'savings',
+  'status',
+  'condition',
+  'detailUrl',
+  'imageUrl',
+];
+
+const DEFAULT_TITLE_PARSE = {
+  conditionPrefixes: ['Certified Pre-Owned', 'Pre-Owned', 'Certified', 'Used', 'New'],
+};
+
+function escapeRegex(value) {
+  return String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function compileRegex(pattern) {
+  let source = String(pattern);
+  let flags = '';
+  if (source.startsWith('(?i)')) {
+    source = source.slice(4);
+    flags = 'i';
+  }
+  return new RegExp(source, flags);
+}
+
+function applyRegex(value, pattern) {
+  if (!pattern || value == null) return value;
+  try {
+    const match = compileRegex(pattern).exec(String(value));
+    if (!match) return null;
+    return match[1] ?? match[0];
+  } catch {
+    return value;
+  }
+}
+
+function findNodes($, $scope, selector) {
+  const found = $scope.find(selector);
+  if (typeof $scope.is === 'function' && $scope.is(selector)) return found.add($scope);
+  return found;
+}
+
+function readSpec($, $scope, spec) {
+  if (!spec) return null;
+  for (const selector of spec.selectors || []) {
+    const nodes = findNodes($, $scope, selector);
+    for (const node of nodes.toArray()) {
+      const $node = $(node);
+      for (const attr of spec.attrs || []) {
+        const attrValue = $node.attr(attr);
+        if (attrValue && String(attrValue).trim()) {
+          return { raw: String(attrValue).trim(), text: normalizeWhitespace($node.text()), selector, attr };
+        }
+      }
+      const text = normalizeWhitespace($node.text());
+      if (text) return { raw: text, text, selector, attr: null };
+    }
+  }
+  return null;
+}
+
+function readTextField($, $scope, spec) {
+  const hit = readSpec($, $scope, spec);
+  if (!hit) return null;
+  return applyRegex(hit.raw, spec.regex);
+}
+
+function readNumberField($, $scope, spec, parser) {
+  const raw = readTextField($, $scope, spec);
+  return raw == null ? null : parser(raw);
+}
+
+function readAttrFrom($, $scope, selectors, attrs) {
+  for (const selector of selectors || []) {
+    const nodes = findNodes($, $scope, selector);
+    for (const node of nodes.toArray()) {
+      for (const attr of attrs || []) {
+        const value = $(node).attr(attr);
+        if (value && String(value).trim()) return String(value).trim();
+      }
+    }
+  }
+  return null;
+}
+
+function readTextFrom($, $scope, selectors) {
+  for (const selector of selectors || []) {
+    const nodes = findNodes($, $scope, selector);
+    for (const node of nodes.toArray()) {
+      const text = normalizeWhitespace($(node).text());
+      if (text) return text;
+    }
+  }
+  return null;
+}
+
+export function normalizeStatusValue(raw, config) {
+  const key = normalizeStatusKey(raw);
+  if (!key) return null;
+  const labels = config.changes.statusLabels || {};
+  return labels[key] || labels[key.replace(/[\s-]+/g, '_')] || null;
+}
+
+function normalizeCondition(raw) {
+  const key = normalizeStatusKey(raw);
+  if (!key) return null;
+  if (key.includes('certified') || key === 'cpo') return 'Certified';
+  if (key.includes('new')) return 'New';
+  if (key.includes('used') || key.includes('preowned') || key === 'pre-owned') return 'Used';
+  return null;
+}
+
+function stringOrNull(value) {
+  if (value == null) return null;
+  if (Array.isArray(value)) {
+    const joined = value.filter(Boolean).join(' ').trim();
+    return joined || null;
+  }
+  if (typeof value === 'object') return null;
+  const text = String(value).trim();
+  return text || null;
+}
+
+export function parseTitleFields(title, config) {
+  const cfg = { ...DEFAULT_TITLE_PARSE, ...(config.extraction?.titleParse || {}) };
+  let text = normalizeWhitespace(title);
+  if (!text) return { year: null, make: null, model: null, trim: null };
+
+  for (const prefix of cfg.conditionPrefixes || []) {
+    text = text.replace(new RegExp(`^${escapeRegex(prefix)}\\b\\s*`, 'i'), '');
+  }
+
+  const yearMatch = text.match(/\b(19|20)\d{2}\b/);
+  const year = yearMatch ? Number(yearMatch[0]) : null;
+  let rest = yearMatch ? text.slice(yearMatch.index + yearMatch[0].length) : text;
+
+  const tokens = rest
+    .replace(/^[\s,|/–-]+/, '')
+    .split(/\s+/)
+    .filter(Boolean);
+
+  if (!tokens.length) return { year, make: null, model: null, trim: null };
+
+  const make = tokens[0] || null;
+  const model = tokens[1] || null;
+  let trim = tokens.slice(2).join(' ');
+  trim = trim.replace(/\b(AWD|FWD|RWD|4WD|AWD\/4WD)\b\s*$/i, '').trim() || null;
+
+  return { year, make, model, trim };
+}
+
+export function pickPriceEntry(entries, priceConfig) {
+  if (!Array.isArray(entries) || !entries.length) return null;
+  const labelMatches = (entry) =>
+    (priceConfig.displayLabelMatches || []).some(
+      (label) => String(entry[priceConfig.labelKey]).toLowerCase() === String(label).toLowerCase(),
+    );
+  const typeMatches = (entry) =>
+    (priceConfig.displayTypeMatches || []).includes(String(entry[priceConfig.typeKey]));
+
+  const scored = entries
+    .map((entry, index) => {
+      let score = 0;
+      if (entry.isFinalPrice) score += 8;
+      if (typeMatches(entry)) score += 4;
+      if (labelMatches(entry)) score += 2;
+      if (typeMatches(entry) && labelMatches(entry)) score += 2;
+      return { entry, score, index };
+    })
+    .filter((item) => item.score > 0)
+    .sort((a, b) => b.score - a.score || a.index - b.index);
+
+  return scored.length ? scored[0].entry : null;
+}
+
+function findPriceEntries(entries, priceConfig, labelMatches) {
+  if (!Array.isArray(entries)) return null;
+  return (
+    entries.find((entry) =>
+      labelMatches.some(
+        (label) => String(entry[priceConfig.labelKey]).toLowerCase() === String(label).toLowerCase(),
+      ),
+    ) || null
+  );
+}
+
+function extractPriceFields(source, priceConfig) {
+  const entries = getPath(source, priceConfig.listPath);
+  let priceText = null;
+  let msrpText = null;
+  let savingsText = null;
+
+  if (Array.isArray(entries)) {
+    const priceEntry = pickPriceEntry(entries, priceConfig);
+    if (priceEntry) priceText = priceEntry[priceConfig.valueKey];
+    const msrpEntry = findPriceEntries(entries, priceConfig, priceConfig.msrpLabelMatches || []);
+    if (msrpEntry) msrpText = msrpEntry[priceConfig.valueKey];
+    const savingsEntry = findPriceEntries(entries, priceConfig, priceConfig.savingsLabelMatches || []);
+    if (savingsEntry) savingsText = savingsEntry[priceConfig.valueKey];
+  }
+
+  if (priceText == null) {
+    const fallback = firstValue(source, priceConfig.fallbackPricePaths || []);
+    if (fallback != null) priceText = fallback;
+  }
+  if (msrpText == null) {
+    const fallback = firstValue(source, priceConfig.fallbackMsrpPaths || []);
+    if (fallback != null) msrpText = fallback;
+  }
+
+  return {
+    price: parseMoney(priceText),
+    priceText: stringOrNull(priceText),
+    msrp: parseMoney(msrpText),
+    msrpText: stringOrNull(msrpText),
+    savings: parseMoney(savingsText),
+    savingsText: stringOrNull(savingsText),
+  };
+}
+
+function parseAssignedJson(text, marker) {
+  const anchor = marker.assignmentContains || marker.scriptContains;
+  let searchFrom = 0;
+  while (searchFrom < text.length) {
+    const anchorIndex = text.indexOf(anchor, searchFrom);
+    if (anchorIndex < 0) return null;
+    const rest = text.slice(anchorIndex);
+    const match = /=\s*([{[])/.exec(rest);
+    if (match) {
+      const start = anchorIndex + match.index + match[0].length - 1;
+      const json = readBalancedJson(text, start);
+      if (json) {
+        try {
+          const parsed = JSON.parse(json);
+          if (!marker.arrayPath || Array.isArray(getPath(parsed, marker.arrayPath))) return parsed;
+        } catch {
+          // try the next assignment occurrence
+        }
+      }
+    }
+    searchFrom = anchorIndex + anchor.length;
+  }
+  return null;
+}
+
+function readBalancedJson(text, start) {
+  const open = text[start];
+  const close = open === '{' ? '}' : open === '[' ? ']' : null;
+  if (!close) return null;
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+
+  for (let i = start; i < text.length; i += 1) {
+    const char = text[i];
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (char === '\\') escaped = true;
+      else if (char === '"') inString = false;
+      continue;
+    }
+    if (char === '"') inString = true;
+    else if (char === open) depth += 1;
+    else if (char === close) {
+      depth -= 1;
+      if (depth === 0) return text.slice(start, i + 1);
+    }
+  }
+  return null;
+}
+
+function lookupListValues(item, lookup) {
+  const list = getPath(item, lookup.path);
+  const out = {};
+  if (!Array.isArray(list)) return out;
+  for (const entry of list) {
+    if (!entry || typeof entry !== 'object') continue;
+    const name = String(entry[lookup.nameKey] ?? '').trim();
+    if (!name) continue;
+    const value = entry[lookup.valueKey];
+    if (value == null || value === '') continue;
+    if (out[name] == null) out[name] = value;
+  }
+  return out;
+}
+
+function mapEmbeddedVehicle(item, marker, baseUrl, config) {
+  const cfg = config.extraction.embedded;
+  const direct = {};
+  for (const [field, paths] of Object.entries(cfg.fields)) {
+    direct[field] = firstValue(item, paths);
+  }
+
+  const lists = {};
+  for (const lookup of cfg.listLookups || []) {
+    lists[lookup.name] = lookupListValues(item, lookup);
+    for (const [field, names] of Object.entries(lookup.keys || {})) {
+      if (direct[field]) continue;
+      for (const name of names) {
+        if (lists[lookup.name][name] != null) {
+          direct[field] = lists[lookup.name][name];
+          break;
+        }
+      }
+    }
+  }
+
+  const price = extractPriceFields(item, cfg.price);
+  const title = stringOrNull(direct.title) || stringOrNull(item.title);
+  const year = parseInteger(direct.year);
+  const make = stringOrNull(direct.make);
+  const model = stringOrNull(direct.model);
+
+  return {
+    vin: direct.vin,
+    stock: stringOrNull(direct.stock),
+    year,
+    make,
+    model,
+    trim: stringOrNull(direct.trim),
+    title,
+    bodyStyle: stringOrNull(direct.bodyStyle),
+    driveline: stringOrNull(direct.driveline),
+    exteriorColor: stringOrNull(direct.exteriorColor),
+    interiorColor: stringOrNull(direct.interiorColor),
+    mileage: parseInteger(direct.mileage),
+    msrp: price.msrp,
+    msrpText: price.msrpText,
+    price: price.price,
+    priceText: price.priceText,
+    savings: price.savings,
+    savingsText: price.savingsText,
+    statusRaw: direct.statusRaw,
+    condition: direct.condition,
+    detailUrl: absoluteUrl(direct.detailUrl, baseUrl),
+    imageUrl: absoluteUrl(direct.imageUrl, baseUrl),
+    extractionLayer: 'embedded',
+    extractionMeta: { marker: marker.name },
+  };
+}
+
+function extractEmbedded($, html, pageUrl, config) {
+  const cfg = config.extraction.embedded;
+  const scripts = [];
+  $(cfg.scriptSelector).each((_, el) => {
+    const text = $(el).text();
+    if (text) scripts.push(text);
+  });
+
+  for (const marker of cfg.markers) {
+    for (const script of scripts) {
+      if (!script.includes(marker.scriptContains)) continue;
+      const data = parseAssignedJson(script, marker);
+      if (!data) continue;
+      const list = getPath(data, marker.arrayPath);
+      if (!Array.isArray(list) || list.length === 0) continue;
+
+      const pageInfo = {
+        totalCount: parseInteger(getPath(data, marker.totalCountPath)),
+        pageStart: parseInteger(getPath(data, marker.pageStartPath)),
+        pageSize: parseInteger(getPath(data, marker.pageSizePath)),
+      };
+
+      return {
+        vehicles: list.map((item) => mapEmbeddedVehicle(item, marker, pageUrl, config)),
+        pageInfo,
+        used: [{ marker: marker.name, items: list.length }],
+        errors: [],
+      };
+    }
+  }
+
+  return { vehicles: [], pageInfo: null, used: [], errors: ['no embedded inventory JSON found'] };
+}
+
+function lastPathSegment(value) {
+  if (!value) return null;
+  const text = String(value);
+  const slash = text.lastIndexOf('/');
+  return slash >= 0 ? text.slice(slash + 1) : text;
+}
+
+function looksLikeVehicleNode(node) {
+  if (!node || typeof node !== 'object' || Array.isArray(node)) return false;
+  if (node.vehicleIdentificationNumber) return true;
+  const types = Array.isArray(node['@type']) ? node['@type'] : [node['@type']];
+  return types.some((type) => type === 'Car' || type === 'Vehicle' || type === 'MotorizedVehicle');
+}
+
+function unwrapJsonLdItem(item) {
+  if (item && typeof item === 'object' && item.item && typeof item.item === 'object') return item.item;
+  return item;
+}
+
+function collectJsonLdVehicles(doc, cfg) {
+  const found = [];
+  const seen = new Set();
+
+  const push = (node) => {
+    const vehicle = unwrapJsonLdItem(node);
+    if (!vehicle || typeof vehicle !== 'object') return;
+    const key = vehicle.vehicleIdentificationNumber || vehicle.url || JSON.stringify(vehicle).slice(0, 120);
+    if (seen.has(key)) return;
+    seen.add(key);
+    found.push(vehicle);
+  };
+
+  for (const path of cfg.itemPaths || []) {
+    const value = getPath(doc, path);
+    if (Array.isArray(value)) value.forEach(push);
+  }
+
+  if (cfg.scanForVehicleObjects) {
+    const walk = (node, depth) => {
+      if (!node || typeof node !== 'object' || depth > 8) return;
+      if (Array.isArray(node)) {
+        for (const child of node) walk(child, depth + 1);
+        return;
+      }
+      if (looksLikeVehicleNode(node)) {
+        push(node);
+        return;
+      }
+      for (const value of Object.values(node)) walk(value, depth + 1);
+    };
+    walk(doc, 0);
+  }
+
+  return found;
+}
+
+function mapJsonLdVehicle(item, pageUrl, config) {
+  const cfg = config.extraction.jsonld;
+  const offers = Array.isArray(item.offers) ? item.offers[0] : item.offers || {};
+  const direct = {};
+  for (const [field, paths] of Object.entries(cfg.fields)) {
+    direct[field] = firstValue(item, paths);
+  }
+
+  if (direct.price == null && offers.price != null) direct.price = offers.price;
+  if (direct.msrp == null && offers.highPrice != null) direct.msrp = offers.highPrice;
+  if (direct.availability == null && offers.availability != null) direct.availability = offers.availability;
+
+  const driveSegment = lastPathSegment(direct.driveRaw);
+  const driveline = cfg.driveMap?.[driveSegment] || driveSegment;
+  const conditionSegment = lastPathSegment(direct.condition);
+  const condition = cfg.conditionMap?.[conditionSegment] || direct.condition;
+  const vin = stringOrNull(direct.vin);
+  let stock = stringOrNull(direct.stock);
+  if (stock && vin && stock.toUpperCase() === vin.toUpperCase()) stock = null;
+
+  const mileageValue =
+    typeof direct.mileage === 'object' && direct.mileage !== null
+      ? direct.mileage.value
+      : direct.mileage;
+
+  return {
+    vin,
+    stock,
+    year: parseInteger(direct.year),
+    make: stringOrNull(direct.make),
+    model: stringOrNull(direct.model),
+    trim: null,
+    title: stringOrNull(direct.title),
+    bodyStyle: stringOrNull(direct.bodyStyle),
+    driveline: driveline || null,
+    exteriorColor: stringOrNull(direct.exteriorColor),
+    interiorColor: stringOrNull(direct.interiorColor),
+    mileage: parseInteger(mileageValue),
+    msrp: parseMoney(direct.msrp),
+    msrpText: stringOrNull(direct.msrp),
+    price: parseMoney(direct.price),
+    priceText: stringOrNull(direct.price),
+    savings: null,
+    savingsText: null,
+    statusRaw: direct.availability,
+    condition,
+    detailUrl: absoluteUrl(direct.detailUrl, pageUrl),
+    imageUrl: absoluteUrl(Array.isArray(item.image) ? item.image[0] : direct.imageUrl || item.image, pageUrl),
+    extractionLayer: 'jsonld',
+    extractionMeta: {},
+  };
+}
+
+function extractJsonLd($, html, pageUrl, config) {
+  const cfg = config.extraction.jsonld;
+  const vehicles = [];
+  const errors = [];
+  let blocks = 0;
+
+  $(cfg.scriptSelector).each((_, el) => {
+    const text = normalizeWhitespace($(el).text());
+    if (!text) return;
+    blocks += 1;
+    let parsed;
+    try {
+      parsed = JSON.parse(text.replace(/^<!--/, '').replace(/-->$/, ''));
+    } catch (error) {
+      errors.push(`JSON-LD parse error: ${error.message}`);
+      return;
+    }
+    for (const item of collectJsonLdVehicles(parsed, cfg)) {
+      vehicles.push(mapJsonLdVehicle(item, pageUrl, config));
+    }
+  });
+
+  return { vehicles, pageInfo: null, used: [{ blocks }], errors };
+}
+
+function mapDataAttributeVehicle($, $card, cfg, pageUrl, config) {
+  const record = {};
+
+  for (const attr of cfg.vinAttrs || []) {
+    const value = $card.attr(attr);
+    if (value) {
+      record.vin = value;
+      break;
+    }
+  }
+
+  let payload = null;
+  if (cfg.jsonAttr) {
+    const raw = $card.attr(cfg.jsonAttr);
+    if (raw) {
+      try {
+        payload = JSON.parse(raw);
+      } catch {
+        payload = null;
+      }
+    }
+  }
+
+  if (payload) {
+    for (const [field, paths] of Object.entries(cfg.jsonFields || {})) {
+      const value = firstValue(payload, paths);
+      if (value != null && value !== '') record[field] = value;
+    }
+  }
+
+  for (const [field, attrs] of Object.entries(cfg.attributes || {})) {
+    if (record[field] != null) continue;
+    for (const attr of attrs) {
+      const value = $card.attr(attr);
+      if (value && String(value).trim()) {
+        record[field] = String(value).trim();
+        break;
+      }
+    }
+  }
+
+  if (!record.title) record.title = readTextFrom($, $card, cfg.titleSelectors);
+  if (!record.detailUrl) {
+    record.detailUrl = readAttrFrom($, $card, cfg.linkSelectors, ['href']);
+  }
+  if (!record.imageUrl) {
+    record.imageUrl = readAttrFrom($, $card, cfg.imageSelectors, ['src', 'data-src']);
+  }
+
+  const priceText = record.price;
+  const msrpText = record.msrp;
+  const savingsText = record.savings;
+  const mileageText = record.mileage;
+
+  return {
+    ...record,
+    price: parseMoney(priceText),
+    priceText: stringOrNull(priceText),
+    msrp: parseMoney(msrpText),
+    msrpText: stringOrNull(msrpText),
+    savings: parseMoney(savingsText),
+    savingsText: stringOrNull(savingsText),
+    mileage: parseInteger(mileageText),
+    year: parseInteger(record.year),
+    detailUrl: absoluteUrl(record.detailUrl, pageUrl),
+    imageUrl: absoluteUrl(record.imageUrl, pageUrl),
+    extractionLayer: 'dataAttributes',
+    extractionMeta: {},
+  };
+}
+
+function extractDataAttributes($, html, pageUrl, config) {
+  const cfg = config.extraction.dataAttributes;
+  const vehicles = [];
+  const selector = cfg.cardSelectors.join(', ');
+  $(selector).each((_, card) => {
+    vehicles.push(mapDataAttributeVehicle($, $(card), cfg, pageUrl, config));
+  });
+  return { vehicles, pageInfo: null, used: [{ cardSelector: selector, cards: vehicles.length }], errors: [] };
+}
+
+function statusFromText(text, config) {
+  for (const pattern of config.extraction.dom.statusPatterns || []) {
+    try {
+      if (compileRegex(pattern.regex).test(text)) return pattern.status;
+    } catch {
+      // ignore a bad pattern
+    }
+  }
+  return null;
+}
+
+function mapDomVehicle($, $card, cfg, pageUrl, config) {
+  const cardText = normalizeWhitespace($card.text());
+  const vinHit = readSpec($, $card, cfg.vin);
+  const vin = vinHit ? applyRegex(vinHit.raw, cfg.vin.regex) : null;
+
+  const record = {
+    vin,
+    stock: readTextField($, $card, cfg.fields.stock),
+    year: readNumberField($, $card, cfg.fields.year, parseInteger),
+    trim: readTextField($, $card, cfg.fields.trim),
+    bodyStyle: readTextField($, $card, cfg.fields.bodyStyle),
+    driveline: readTextField($, $card, cfg.fields.driveline),
+    exteriorColor: readTextField($, $card, cfg.fields.exteriorColor),
+    interiorColor: readTextField($, $card, cfg.fields.interiorColor),
+    mileage: readNumberField($, $card, cfg.fields.mileage, parseInteger),
+    msrp: readNumberField($, $card, cfg.fields.msrp, parseMoney),
+    price: readNumberField($, $card, cfg.fields.price, parseMoney),
+    savings: readNumberField($, $card, cfg.fields.savings, parseMoney),
+    title: readTextFrom($, $card, cfg.fields.title?.selectors),
+    detailUrl: readAttrFrom($, $card, cfg.link.selectors, cfg.link.attrs),
+    imageUrl: readAttrFrom($, $card, cfg.image.selectors, cfg.image.attrs),
+    extractionLayer: 'dom',
+    extractionMeta: {},
+  };
+
+  record.statusRaw =
+    readTextField($, $card, cfg.fields.status) || statusFromText(cardText, config) || null;
+
+  return {
+    ...record,
+    detailUrl: absoluteUrl(record.detailUrl, pageUrl),
+    imageUrl: absoluteUrl(record.imageUrl, pageUrl),
+  };
+}
+
+function extractDom($, html, pageUrl, config) {
+  const cfg = config.extraction.dom;
+  const vehicles = [];
+  const selector = cfg.cardSelectors.join(', ');
+  $(selector).each((_, card) => {
+    vehicles.push(mapDomVehicle($, $(card), cfg, pageUrl, config));
+  });
+  return { vehicles, pageInfo: null, used: [{ cardSelector: selector, cards: vehicles.length }], errors: [] };
+}
+
+function finalizeVehicle(record, pageUrl, config, warnings) {
+  const vin = record.vin ? String(record.vin).toUpperCase().replace(/[^A-Z0-9]/g, '') : null;
+  const vinPattern = new RegExp(config.changes.vinPattern);
+  if (!vin) {
+    warnings.missingVin += 1;
+    return null;
+  }
+  if (!vinPattern.test(vin)) {
+    warnings.invalidVin += 1;
+    return null;
+  }
+
+  const out = {
+    ...record,
+    vin,
+    stock: stringOrNull(record.stock),
+    year: parseInteger(record.year),
+    make: stringOrNull(record.make),
+    model: stringOrNull(record.model),
+    trim: stringOrNull(record.trim),
+    title: stringOrNull(record.title),
+    bodyStyle: stringOrNull(record.bodyStyle),
+    driveline: stringOrNull(record.driveline),
+    exteriorColor: stringOrNull(record.exteriorColor),
+    interiorColor: stringOrNull(record.interiorColor),
+    mileage: parseInteger(record.mileage),
+    msrp: parseMoney(record.msrp),
+    msrpText: stringOrNull(record.msrpText),
+    price: parseMoney(record.price),
+    priceText: stringOrNull(record.priceText),
+    savings: parseMoney(record.savings),
+    savingsText: stringOrNull(record.savingsText),
+    detailUrl: absoluteUrl(record.detailUrl, pageUrl),
+    imageUrl: absoluteUrl(record.imageUrl, pageUrl),
+    condition: normalizeCondition(record.condition),
+    status: normalizeStatusValue(record.statusRaw, config) || normalizeStatusValue(record.status, config),
+    extractionLayer: record.extractionLayer || null,
+    extractionMeta: record.extractionMeta || {},
+  };
+
+  if (out.status === 'Removed') return null;
+
+  if ((!out.make || !out.model) && out.title) {
+    const parsed = parseTitleFields(out.title, config);
+    out.year ??= parsed.year;
+    out.make ??= parsed.make;
+    out.model ??= parsed.model;
+    out.trim ??= parsed.trim;
+  }
+  if (!out.trim && out.title) {
+    out.trim = parseTitleFields(out.title, config).trim;
+  }
+  if (!out.title) {
+    out.title = [out.year, out.make, out.model, out.trim].filter(Boolean).join(' ').trim() || out.vin;
+  }
+  if (!out.priceText && out.price != null) out.priceText = formatMoney(out.price);
+  if (!out.msrpText && out.msrp != null) out.msrpText = formatMoney(out.msrp);
+  if (!out.savingsText && out.savings != null) out.savingsText = formatMoney(out.savings);
+
+  out.price ??= null;
+  out.status ??= null;
+  return out;
+}
+
+function extractNextUrls($, pageUrl, config, pageInfo) {
+  const base = new URL(pageUrl);
+  const urls = [];
+  const seen = new Set();
+  const pagination = config.crawl.pagination || {};
+  const currentStart = Number.isFinite(pageInfo?.pageStart) ? pageInfo.pageStart : 0;
+
+  for (const selector of pagination.nextCandidates || []) {
+    $(selector).each((_, el) => {
+      const href = $(el).attr('href') || $(el).attr('data-href');
+      const resolved = absoluteUrl(href, pageUrl);
+      if (!resolved || seen.has(resolved)) return;
+      let url;
+      try {
+        url = new URL(resolved);
+      } catch {
+        return;
+      }
+      if (url.hostname !== base.hostname) return;
+      if (!config.crawl.allowedPathPrefixes.some((prefix) => url.pathname.startsWith(prefix))) return;
+      if (resolved === pageUrl) return;
+      const rawStart = url.searchParams.get(pagination.param);
+      const start = rawStart == null ? null : Number(rawStart);
+      if (Number.isFinite(start) && start <= currentStart) return;
+      seen.add(resolved);
+      urls.push({ url: resolved, start });
+    });
+  }
+
+  return urls
+    .sort((a, b) => {
+      const aStart = Number.isFinite(a.start) ? a.start : Number.MAX_SAFE_INTEGER;
+      const bStart = Number.isFinite(b.start) ? b.start : Number.MAX_SAFE_INTEGER;
+      return aStart - bStart;
+    })
+    .map((entry) => entry.url);
+}
+
+function extractPageInfoText($, config, vehicles) {
+  const cfg = config.extraction.pageInfoText;
+  if (cfg) {
+    for (const selector of cfg.selectors || []) {
+      const text = $(selector).first().text();
+      if (!text) continue;
+      const hit = applyRegex(normalizeWhitespace(text), cfg.regex);
+      if (hit) {
+        const totalCount = parseInteger(hit);
+        if (totalCount != null) {
+          return { totalCount, pageSize: vehicles.length || null, pageStart: null };
+        }
+      }
+    }
+  }
+  return { totalCount: null, pageSize: vehicles.length || null, pageStart: null };
+}
+
+function coverage(vehicles) {
+  const out = {};
+  for (const field of CANONICAL_FIELDS) {
+    out[field] = vehicles.filter((vehicle) => vehicle[field] !== null && vehicle[field] !== undefined).length;
+  }
+  return out;
+}
+
+export function extractPage(html, pageUrl, config) {
+  const $ = cheerio.load(html);
+  const layerStats = {};
+  const layerResults = [];
+
+  const extractors = {
+    embedded: extractEmbedded,
+    jsonld: extractJsonLd,
+    dataAttributes: extractDataAttributes,
+    dom: extractDom,
+  };
+
+  for (const name of config.extraction.order) {
+    let result;
+    try {
+      result = extractors[name]($, html, pageUrl, config);
+    } catch (error) {
+      result = { vehicles: [], pageInfo: null, used: [], errors: [error.message] };
+    }
+    const warnings = { invalidVin: 0, missingVin: 0 };
+    const finalized = result.vehicles
+      .map((vehicle) => finalizeVehicle(vehicle, pageUrl, config, warnings))
+      .filter(Boolean);
+
+    layerStats[name] = {
+      count: finalized.length,
+      invalidVin: warnings.invalidVin,
+      missingVin: warnings.missingVin,
+      errors: result.errors || [],
+      fields: coverage(finalized),
+      used: result.used || [],
+    };
+    layerResults.push({ name, ...result, vehicles: finalized });
+  }
+
+  const merged = new Map();
+  let primaryLayer = null;
+
+  for (const layer of layerResults) {
+    if (layer.vehicles.length && !primaryLayer) primaryLayer = layer.name;
+    for (const vehicle of layer.vehicles) {
+      const existing = merged.get(vehicle.vin);
+      if (!existing) {
+        merged.set(vehicle.vin, {
+          ...vehicle,
+          extraction: { primary: layer.name, used: [layer.name] },
+        });
+        continue;
+      }
+      if (!existing.extraction.used.includes(layer.name)) existing.extraction.used.push(layer.name);
+      for (const [field, value] of Object.entries(vehicle)) {
+        if (existing[field] === null || existing[field] === undefined || existing[field] === '') {
+          if (value !== null && value !== undefined && value !== '') existing[field] = value;
+        }
+      }
+    }
+  }
+
+  const vehicles = [...merged.values()];
+  const embeddedLayer = layerResults.find((layer) => layer.name === 'embedded');
+  let pageInfo = embeddedLayer?.pageInfo || null;
+  if (!pageInfo?.totalCount) pageInfo = extractPageInfoText($, config, vehicles);
+  if (!pageInfo.pageSize) pageInfo.pageSize = vehicles.length || config.crawl.pagination.pageSizeFallback || null;
+
+  const errors = layerResults.flatMap((layer) =>
+    (layer.errors || []).map((message) => `${layer.name}: ${message}`),
+  );
+
+  return {
+    vehicles,
+    pageInfo,
+    nextUrls: extractNextUrls($, pageUrl, config, pageInfo),
+    primaryLayer,
+    invalidVin: primaryLayer ? layerStats[primaryLayer]?.invalidVin || 0 : 0,
+    layers: layerStats,
+    errors,
+  };
+}
+
+export function diagnosePage(html, pageUrl, config) {
+  const result = extractPage(html, pageUrl, config);
+  return {
+    url: pageUrl,
+    vehicles: result.vehicles.length,
+    primaryLayer: result.primaryLayer,
+    pageInfo: result.pageInfo,
+    nextUrls: result.nextUrls,
+    layers: result.layers,
+    errors: result.errors,
+    samples: result.vehicles.slice(0, 5),
+  };
+}

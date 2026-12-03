@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Giles Inventory Watcher — Options</title>
+    <link rel="stylesheet" href="options.css" />
+  </head>
+  <body>
+    <main class="sheet">
+      <header class="head">
+        <span class="mark" aria-hidden="true">
+          <svg viewBox="0 0 32 32" width="22" height="22" fill="none">
+            <path d="M8 9.5 16 23l8-13.5" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round" />
+          </svg>
+        </span>
+        <div>
+          <h1>Giles Inventory Watcher</h1>
+          <p>Chrome extension settings · talks only to the local watcher API</p>
+        </div>
+      </header>
+
+      <form id="optionsForm" class="card">
+        <h2>Connection</h2>
+        <label class="field">
+          <span>Watcher service URL</span>
+          <input id="serverUrl" type="url" required placeholder="http://127.0.0.1:4319" spellcheck="false" />
+          <small>Default <code>http://127.0.0.1:4319</code>. The service must be running; the extension never scrapes the dealer site itself.</small>
+        </label>
+
+        <div class="row">
+          <label class="field">
+            <span>Check for changes every</span>
+            <select id="pollMinutes">
+              <option value="1">1 minute</option>
+              <option value="2">2 minutes</option>
+              <option value="5">5 minutes</option>
+              <option value="10">10 minutes</option>
+              <option value="20">20 minutes</option>
+            </select>
+          </label>
+          <div class="field">
+            <span>Actions</span>
+            <div class="inline">
+              <button class="btn" type="button" id="testBtn">Test connection</button>
+              <button class="btn btn-primary" type="submit">Save settings</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="status" id="status" role="status" hidden></div>
+
+        <h2>Desktop notifications</h2>
+        <label class="switch">
+          <input id="notifications" type="checkbox" />
+          <span>Show desktop notifications for eligible changes</span>
+        </label>
+        <p class="hint">
+          Each sweep checks in-transit units that moved to On The Lot, new listings and price drops of
+          $50 or more. Price increases and removals are never notified; choose the event types below.
+        </p>
+
+        <fieldset id="typeGrid" class="types">
+          <legend>Notify me about</legend>
+        </fieldset>
+
+        <p class="hint">
+          The badge on the toolbar always shows all unseen changes, regardless of these notification
+          choices. Dismissed items disappear from the popup and the dashboard.
+        </p>
+      </form>
+
+      <footer class="foot">
+        <span>Badge = unseen changes · API: <code>/api/changes</code> and <code>/api/seen</code></span>
+        <button class="link" id="dashboardBtn" type="button">Open dashboard ↗</button>
+      </footer>
+    </main>
+    <script type="module" src="options.js"></script>
+  </body>
+</html>

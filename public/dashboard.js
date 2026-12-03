@@ -1,0 +1,712 @@
+const TYPE_META = {
+  NEW_LISTING: { label: 'New listing', cls: 'new' },
+  STATUS_CHANGED: { label: 'Status', cls: 'status' },
+  PRICE_CHANGED: { label: 'Price', cls: 'price' },
+  REMOVED_OR_SOLD: { label: 'Sold / removed', cls: 'removed' },
+  MILEAGE_CHANGED: { label: 'Mileage', cls: 'mileage' },
+  SCRAPE_FAILED: { label: 'Scrape failure', cls: 'failed' },
+  BASELINE_RESET: { label: 'Baseline reset', cls: 'baseline' },
+};
+
+const state = {
+  items: [],
+  unseen: 0,
+  filter: 'ALL',
+  health: null,
+  inventory: null,
+  loading: false,
+  error: null,
+};
+
+const pull = { running: false, message: '', timer: null };
+
+const $ = (id) => document.getElementById(id);
+const numberFmt = new Intl.NumberFormat('en-US');
+const moneyFmt = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 0 });
+const relativeFmt = new Intl.RelativeTimeFormat('en', { numeric: 'auto' });
+
+function el(tag, props = {}, children = []) {
+  const node = document.createElement(tag);
+  for (const [key, value] of Object.entries(props)) {
+    if (key === 'className') node.className = value;
+    else if (key === 'textContent') node.textContent = value;
+    else node.setAttribute(key, value);
+  }
+  for (const child of [].concat(children)) {
+    if (child) node.append(child);
+  }
+  return node;
+}
+
+function relativeTime(iso) {
+  if (!iso) return '—';
+  const timestamp = new Date(iso).getTime();
+  if (!Number.isFinite(timestamp)) return '—';
+  const diff = Date.now() - timestamp;
+  const abs = Math.abs(diff);
+  if (abs < 45_000) return 'just now';
+  if (abs < 3_600_000) return relativeFmt.format(-Math.round(diff / 60_000), 'minute');
+  if (abs < 86_400_000) return relativeFmt.format(-Math.round(diff / 3_600_000), 'hour');
+  if (abs < 2_592_000_000) return relativeFmt.format(-Math.round(diff / 86_400_000), 'day');
+  return new Date(iso).toLocaleDateString();
+}
+
+function fullTime(iso) {
+  if (!iso) return '';
+  try {
+    return new Date(iso).toLocaleString();
+  } catch {
+    return iso;
+  }
+}
+
+async function api(path, options = {}) {
+  const response = await fetch(path, {
+    headers: { 'Content-Type': 'application/json' },
+    ...options,
+  });
+  if (!response.ok) {
+    let message = `HTTP ${response.status}`;
+    try {
+      const body = await response.json();
+      if (body.error) message = body.error;
+    } catch {
+      // keep the status message
+    }
+    throw new Error(message);
+  }
+  return response.json();
+}
+
+function setConnection(kind, text) {
+  const dot = $('connectionDot');
+  dot.className = `dot ${kind === 'ok' ? 'ok' : kind === 'bad' ? 'bad' : ''}`;
+  $('connectionText').textContent = text;
+}
+
+function metaFor(type) {
+  return TYPE_META[type] || { label: type.replaceAll('_', ' ').toLowerCase(), cls: '' };
+}
+
+function itemTitle(item) {
+  if (item.title) return item.title;
+  if (item.type === 'SCRAPE_FAILED') return 'Scrape failed';
+  return metaFor(item.type).label;
+}
+
+function renderSummary() {
+  const health = state.health;
+  const poll = health?.poll;
+  $('unseenHeadline').textContent =
+    state.unseen === 0
+      ? 'All caught up'
+      : `${numberFmt.format(state.unseen)} unseen change${state.unseen === 1 ? '' : 's'}`;
+
+  if (poll) {
+    const stamp = poll.finishedAt || poll.startedAt;
+    $('lastSweep').textContent =
+      poll.status === 'running'
+        ? `Sweep started ${relativeTime(poll.startedAt)} · in progress`
+        : `Last sweep ${relativeTime(stamp)} · ${numberFmt.format(
+            poll.vehiclesSeen ?? 0,
+          )} vehicles · ${poll.status}${poll.error ? ` · ${poll.error}` : ''}`;
+  } else {
+    $('lastSweep').textContent = 'No sweep recorded yet. The first sweep becomes the baseline.';
+  }
+
+  $('statVehicles').textContent = health ? numberFmt.format(health.stats.vehicles) : '—';
+  $('statSnapshots').textContent = health ? numberFmt.format(health.stats.snapshots) : '—';
+  $('statPages').textContent = poll?.pagesFetched != null ? `${poll.pagesFetched} pages` : '—';
+  $('statStatus').textContent = poll
+    ? poll.status === 'ok'
+      ? 'Healthy'
+      : poll.status === 'running'
+        ? 'Running'
+        : 'Needs attention'
+    : '—';
+  $('markAllBtn').disabled = state.unseen === 0;
+  $('footerClock').textContent = new Date().toLocaleString();
+}
+
+function renderFilters() {
+  const counts = { ALL: state.items.length };
+  for (const item of state.items) counts[item.type] = (counts[item.type] || 0) + 1;
+
+  if (state.filter !== 'ALL' && !counts[state.filter]) state.filter = 'ALL';
+
+  const container = $('filters');
+  container.textContent = '';
+  const entries = [['ALL', 'All']].concat(
+    Object.keys(TYPE_META)
+      .filter((type) => counts[type])
+      .map((type) => [type, TYPE_META[type].label]),
+  );
+
+  for (const [key, label] of entries) {
+    const button = el('button', {
+      type: 'button',
+      className: 'chip',
+      role: 'tab',
+      'aria-selected': String(state.filter === key),
+      'data-type': key,
+    });
+    button.append(document.createTextNode(label));
+    button.append(el('span', { className: 'count', textContent: String(counts[key] || 0) }));
+    button.addEventListener('click', () => {
+      state.filter = key;
+      renderFilters();
+      renderFeed();
+    });
+    container.append(button);
+  }
+}
+
+function eventMetaRow(item) {
+  const row = el('div', { className: 'event-meta' });
+  if (item.vin && !['SCRAPE', 'BASELINE'].includes(item.vin)) {
+    row.append(el('span', { textContent: `VIN ${item.vin}` }));
+  }
+  const payload = item.payload || {};
+  if (payload.stock) row.append(el('span', { textContent: `Stock ${payload.stock}` }));
+  if (payload.condition) row.append(el('span', { textContent: payload.condition }));
+  if (payload.priceText && item.type !== 'PRICE_CHANGED') {
+    row.append(el('span', { textContent: payload.priceText }));
+  }
+  if (item.type === 'PRICE_CHANGED' && payload.price) {
+    const oldPrice = Number(payload.price.old);
+    const newPrice = Number(payload.price.new);
+    if (
+      payload.price.old != null &&
+      payload.price.new != null &&
+      Number.isFinite(oldPrice) &&
+      Number.isFinite(newPrice)
+    ) {
+      const move = el('span', {
+        className: `price-move ${newPrice < oldPrice ? 'price-down' : 'price-up'}`,
+        textContent: `${moneyFmt.format(oldPrice)} → ${moneyFmt.format(newPrice)}`,
+      });
+      row.append(move);
+    }
+  }
+  if (item.type === 'STATUS_CHANGED' && payload.status) {
+    row.append(
+      el('span', {
+        textContent: `${payload.status.old} → ${payload.status.new}${
+          payload.status.arrivedOnLot ? ' · arrived' : ''
+        }`,
+      }),
+    );
+  }
+  if (item.type === 'MILEAGE_CHANGED' && payload.mileage) {
+    row.append(
+      el('span', {
+        textContent: `${numberFmt.format(payload.mileage.old)} → ${numberFmt.format(
+          payload.mileage.new,
+        )} mi`,
+      }),
+    );
+  }
+  if (payload.returning) row.append(el('span', { textContent: 'returned to inventory' }));
+  if (item.type === 'BASELINE_RESET' && payload.retiredCount != null) {
+    row.append(
+      el('span', {
+        textContent: `${numberFmt.format(payload.retiredCount)} prior listing${
+          payload.retiredCount === 1 ? '' : 's'
+        } retired silently`,
+      }),
+    );
+  }
+  return row;
+}
+
+function createEventItem(item) {
+  const meta = metaFor(item.type);
+  const li = el('li', { className: `event ${meta.cls}${item.seen ? '' : ' unseen'}` });
+  const top = el('div', { className: 'event-top' });
+  top.append(el('span', { className: `pill ${meta.cls}`, textContent: meta.label }));
+  if (!item.seen) top.append(el('span', { className: 'unseen-dot', title: 'Unseen' }));
+  const time = el('span', {
+    className: 'event-time',
+    textContent: relativeTime(item.createdAt),
+    title: fullTime(item.createdAt),
+  });
+  top.append(time);
+
+  const actions = el('div', { className: 'event-actions' });
+  if (item.url) {
+    const link = el('a', {
+      className: 'btn btn-ghost btn-mini',
+      href: item.url,
+      target: '_blank',
+      rel: 'noopener noreferrer',
+      textContent: 'View vehicle',
+    });
+    link.addEventListener('click', () => markSeen([item.id]));
+    actions.append(link);
+  }
+  if (!item.seen) {
+    const seenBtn = el('button', {
+      type: 'button',
+      className: 'btn btn-ghost btn-mini',
+      textContent: 'Seen',
+    });
+    seenBtn.addEventListener('click', () => markSeen([item.id]));
+    actions.append(seenBtn);
+  }
+  const dismissBtn = el('button', {
+    type: 'button',
+    className: 'btn btn-ghost btn-mini',
+    textContent: '×',
+    title: 'Dismiss this event',
+    'aria-label': 'Dismiss this event',
+  });
+  dismissBtn.addEventListener('click', () => dismissEvent(item.id));
+  actions.append(dismissBtn);
+  top.append(actions);
+
+  const headline = el('h3');
+  if (item.url) {
+    const link = el('a', {
+      href: item.url,
+      target: '_blank',
+      rel: 'noopener noreferrer',
+      textContent: itemTitle(item),
+    });
+    link.addEventListener('click', () => markSeen([item.id]));
+    headline.append(link);
+  } else {
+    headline.textContent = itemTitle(item);
+  }
+
+  li.append(top, headline, el('p', { className: 'event-message', textContent: item.message }));
+  const metaRow = eventMetaRow(item);
+  if (metaRow.childElementCount) li.append(metaRow);
+  return li;
+}
+
+function renderFeed() {
+  const feed = $('feed');
+  feed.textContent = '';
+  const visible = state.items.filter((item) => state.filter === 'ALL' || item.type === state.filter);
+  const empty = $('feedState');
+
+  if (state.error) {
+    empty.hidden = false;
+    empty.textContent = `Could not load the feed: ${state.error}`;
+  } else if (!visible.length) {
+    empty.hidden = false;
+    empty.textContent = state.items.length
+      ? 'No events match this filter.'
+      : 'No changes recorded yet. New listings, price moves, status changes and sales will appear here after a sweep.';
+  } else {
+    empty.hidden = true;
+  }
+
+  for (const item of visible) feed.append(createEventItem(item));
+}
+
+function renderHealth() {
+  const health = state.health;
+  const poll = health?.poll;
+  const pill = $('pollPill');
+  pill.textContent = poll ? poll.status.toUpperCase() : 'NO SWEEP';
+  pill.className = `pill ${poll?.status === 'ok' ? 'ok' : poll?.status === 'running' ? '' : poll ? 'bad' : ''}`;
+
+  const pagination = poll?.pagination;
+  $('factPagination').textContent = pagination
+    ? pagination.verified === true
+      ? 'Verified'
+      : pagination.verified === false
+        ? 'Not verified — inspect pagination'
+        : pagination.removalsAllowed === false
+          ? 'No usable total — removals held'
+          : 'Not measured'
+    : '—';
+  $('factPageSize').textContent = pagination?.pageSize ? `${pagination.pageSize} / page` : '—';
+  $('factLayer').textContent = poll?.extractionLayer || '—';
+  $('factPages').textContent = poll?.pagesFetched != null ? String(poll.pagesFetched) : '—';
+  $('factNext').textContent = health?.scheduler?.nextRunAt
+    ? relativeTime(health.scheduler.nextRunAt)
+    : '—';
+  $('factPrune').textContent = health?.scheduler?.nextPruneAt
+    ? relativeTime(health.scheduler.nextPruneAt)
+    : '—';
+  $('factAgent').textContent = health?.politeness?.userAgent || '—';
+
+  const errorLine = $('pollError');
+  if (poll?.error) {
+    errorLine.hidden = false;
+    errorLine.textContent = poll.error;
+  } else {
+    errorLine.hidden = true;
+  }
+
+  const table = $('sourceTable');
+  table.textContent = '';
+  const sources = pagination?.sources || [];
+  if (sources.length) {
+    const head = el('tr');
+    for (const label of ['Source', 'Collected', 'Expected', 'Pages', 'Status']) {
+      head.append(el('th', { textContent: label }));
+    }
+    const thead = el('thead');
+    thead.append(head);
+    const tbody = el('tbody');
+    for (const source of sources) {
+      const row = el('tr');
+      row.append(el('td', { textContent: source.id }));
+      row.append(
+        el('td', {
+          className: 'num',
+          textContent: `${source.uniqueVins}${source.totalCount != null ? ` / ${source.totalCount}` : ''}`,
+        }),
+      );
+      row.append(
+        el('td', {
+          className: 'num',
+          textContent:
+            source.expectedCount == null
+              ? '—'
+              : `${source.expectedCount}${
+                  source.expectedDrift == null
+                    ? ''
+                    : ` (${(source.expectedDrift * 100).toFixed(0)}%)`
+                }`,
+        }),
+      );
+      row.append(el('td', { className: 'num', textContent: String(source.pages) }));
+      row.append(
+        el('td', {
+          textContent: source.shortfall
+            ? 'shortfall'
+            : source.expectedStale
+              ? 'stale expected'
+              : source.expectedDrift != null &&
+                  source.expectedFloor != null &&
+                  source.totalCount < source.expectedFloor
+                ? 'below expected'
+                : source.pages > 0
+                  ? 'ok'
+                  : 'missing',
+        }),
+      );
+      tbody.append(row);
+    }
+    table.append(thead, tbody);
+  }
+
+  const rawList = $('rawList');
+  rawList.textContent = '';
+  for (const page of health?.rawPages || []) {
+    const li = el('li');
+    li.append(
+      el('a', {
+        href: page.viewUrl,
+        target: '_blank',
+        rel: 'noopener noreferrer',
+        textContent: `${page.url.replace('https://www.gilesvolvocars.com', '')} · ${relativeTime(
+          page.fetchedAt,
+        )}`,
+      }),
+    );
+    rawList.append(li);
+  }
+  if (!rawList.childElementCount) {
+    rawList.append(el('li', { className: 'muted', textContent: 'No raw pages stored yet.' }));
+  }
+
+  const pollList = $('pollList');
+  pollList.textContent = '';
+  for (const entry of health?.recentPolls || []) {
+    const li = el('li');
+    li.append(
+      el('span', {
+        textContent: `${relativeTime(entry.finishedAt || entry.startedAt)} · ${entry.vehiclesSeen ?? 0} vehicles`,
+      }),
+    );
+    li.append(el('span', { className: entry.status === 'ok' ? 'ok' : 'failed', textContent: entry.status }));
+    pollList.append(li);
+  }
+  if (!pollList.childElementCount) {
+    pollList.append(el('li', { className: 'muted', textContent: 'No sweeps yet.' }));
+  }
+}
+
+function renderInventory() {
+  const inventory = state.inventory;
+  const subtitle = $('inventorySubtitle');
+  if (!inventory) {
+    subtitle.textContent = 'Inventory unavailable — the API did not respond.';
+    return;
+  }
+
+  const counts = inventory.counts || {};
+  subtitle.textContent = `As of ${relativeTime(inventory.generatedAt)} · ${numberFmt.format(
+    counts.total || 0,
+  )} vehicles`;
+  $('inventoryNewCount').textContent = numberFmt.format(counts.new || 0);
+  $('inventoryLoanerCount').textContent = numberFmt.format(counts.loaner || 0);
+  $('inventoryPreCount').textContent = numberFmt.format(counts.preOwned || 0);
+
+  const renderTable = (table, rows, emptyText) => {
+    table.textContent = '';
+    const head = el('tr');
+    for (const [label, cls] of [
+      ['VIN', ''],
+      ['Vehicle', ''],
+      ['Miles', 'num'],
+      ['Price', 'num'],
+      ['Changed', ''],
+      ['Status', ''],
+    ]) {
+      head.append(el('th', { className: cls, textContent: label }));
+    }
+    const thead = el('thead');
+    thead.append(head);
+    table.append(thead);
+
+    const tbody = el('tbody');
+    if (!rows.length) {
+      const row = el('tr');
+      row.append(el('td', { colSpan: '6', className: 'muted', textContent: emptyText }));
+      tbody.append(row);
+    }
+    for (const item of rows) {
+      const row = el('tr');
+      row.append(el('td', { className: 'vin', textContent: item.vin }));
+
+      const vehicle = el('td');
+      const label =
+        [item.year, item.make, item.model, item.trim].filter(Boolean).join(' ') || item.title || '—';
+      vehicle.append(
+        item.detailUrl
+          ? el('a', {
+              href: item.detailUrl,
+              target: '_blank',
+              rel: 'noopener noreferrer',
+              textContent: label,
+            })
+          : label,
+      );
+      if (item.stock) vehicle.append(el('span', { className: 'sub', textContent: `Stock ${item.stock}` }));
+      row.append(vehicle);
+
+      row.append(
+        el('td', {
+          className: 'num',
+          textContent: item.mileage == null ? '—' : numberFmt.format(item.mileage),
+        }),
+      );
+      row.append(
+        el('td', {
+          className: 'num',
+          textContent:
+            item.priceText || (item.price != null ? moneyFmt.format(item.price) : '—'),
+        }),
+      );
+
+      const change = el('td');
+      if (item.lastChangeAt) {
+        const amount = item.lastPriceDelta;
+        const kind =
+          item.lastChangeType === 'PRICE_CHANGED'
+            ? amount == null
+              ? 'Price'
+              : moneyFmt.format(amount)
+            : item.lastChangeType === 'STATUS_CHANGED'
+              ? 'Status'
+              : 'Mileage';
+        change.append(kind);
+        change.append(
+          el('span', {
+            className: 'sub',
+            textContent: `${numberFmt.format(item.daysSinceChange)}d ago`,
+          }),
+        );
+      } else {
+        change.textContent = '—';
+      }
+      row.append(change);
+
+      row.append(el('td', { textContent: item.status || '—' }));
+      tbody.append(row);
+    }
+    table.append(tbody);
+  };
+
+  renderTable($('inventoryNewTable'), inventory.new || [], 'No new inventory stored.');
+  renderTable($('inventoryLoanerTable'), inventory.loaner || [], 'No likely loaners stored.');
+  renderTable($('inventoryPreTable'), inventory.preOwned || [], 'No pre-owned inventory stored.');
+  $('inventoryNote').textContent = counts.unknown
+    ? `${counts.unknown} vehicle(s) had no published condition, so they are not in either table. Use the JSON or CSV export for those.`
+    : '';
+}
+
+function renderPull() {
+  const button = $('pullBtn');
+  if (!button) return;
+  const scheduler = state.health?.scheduler;
+  const running = pull.running || Boolean(scheduler?.running);
+  button.disabled = running;
+  button.textContent = running ? 'Pulling…' : 'Pull fresh data';
+
+  const hint = $('pullHint');
+  if (pull.message) hint.textContent = pull.message;
+  else if (running) hint.textContent = 'A sweep is running on the watcher service — safe to close this page.';
+  else if (scheduler?.nextRunAt) hint.textContent = `Next automatic sweep ${relativeTime(scheduler.nextRunAt)}.`;
+  else hint.textContent = 'Starts a full sweep on the watcher service. It keeps running if you close this page.';
+}
+
+async function checkSweep() {
+  pull.timer = null;
+  let health;
+  try {
+    health = await api('/api/health');
+  } catch (error) {
+    pull.running = false;
+    pull.message = `Lost contact with the watcher: ${error.message}`;
+    renderPull();
+    return;
+  }
+
+  state.health = health;
+  if (health.scheduler?.running) {
+    pull.message = 'Sweep running — it continues if you close this page.';
+    renderPull();
+    watchSweep();
+    return;
+  }
+
+  pull.running = false;
+  const poll = health.poll;
+  pull.message = poll
+    ? `Sweep ${poll.status === 'ok' ? 'finished' : 'failed'} · ${numberFmt.format(
+        poll.vehiclesSeen ?? 0,
+      )} vehicles seen.`
+    : 'Sweep finished.';
+  renderPull();
+  await load({ quiet: true });
+}
+
+function watchSweep() {
+  clearTimeout(pull.timer);
+  pull.timer = setTimeout(checkSweep, 3000);
+}
+
+async function startPull() {
+  if (pull.running) return;
+  pull.running = true;
+  pull.message = 'Starting a sweep…';
+  renderPull();
+
+  try {
+    await api('/api/sweep', { method: 'POST' });
+    pull.message = 'Sweep running — it continues if you close this page.';
+  } catch (error) {
+    if (/already running/i.test(error.message)) {
+      pull.message = 'A sweep is already running — it continues if you close this page.';
+    } else {
+      pull.running = false;
+      pull.message = `Could not start a sweep: ${error.message}`;
+      renderPull();
+      return;
+    }
+  }
+
+  renderPull();
+  watchSweep();
+}
+
+function renderAll() {
+  renderSummary();
+  renderPull();
+  renderFilters();
+  renderFeed();
+  renderInventory();
+  renderHealth();
+}
+
+async function load({ quiet = false } = {}) {
+  if (state.loading) return;
+  state.loading = true;
+  if (!quiet) setConnection('loading', 'Loading…');
+
+  const [changesResult, healthResult, inventoryResult] = await Promise.allSettled([
+    api('/api/changes?limit=150'),
+    api('/api/health'),
+    api('/api/inventory'),
+  ]);
+
+  if (changesResult.status === 'fulfilled') {
+    state.items = changesResult.value.items;
+    state.unseen = changesResult.value.unseenCount;
+    state.error = null;
+  } else {
+    state.error = changesResult.reason.message;
+  }
+  if (healthResult.status === 'fulfilled') state.health = healthResult.value;
+  if (inventoryResult.status === 'fulfilled') state.inventory = inventoryResult.value;
+
+  if (changesResult.status === 'fulfilled') {
+    setConnection('ok', 'Connected');
+  } else {
+    setConnection('bad', 'Server unreachable');
+  }
+
+  state.loading = false;
+  renderAll();
+}
+
+async function markSeen(ids) {
+  try {
+    await api('/api/seen', { method: 'POST', body: JSON.stringify({ ids }) });
+    for (const item of state.items) {
+      if (ids.includes(item.id)) item.seen = true;
+    }
+    state.unseen = Math.max(0, state.unseen - ids.length);
+    renderSummary();
+    renderFilters();
+    renderFeed();
+  } catch (error) {
+    setConnection('bad', error.message);
+  }
+}
+
+async function markAllSeen() {
+  try {
+    const result = await api('/api/seen', { method: 'POST', body: JSON.stringify({ all: true }) });
+    state.unseen = result.unseenCount ?? 0;
+    for (const item of state.items) item.seen = true;
+    renderSummary();
+    renderFilters();
+    renderFeed();
+  } catch (error) {
+    setConnection('bad', error.message);
+  }
+}
+
+async function dismissEvent(id) {
+  try {
+    await api('/api/seen', { method: 'POST', body: JSON.stringify({ dismiss: [id] }) });
+    const dismissed = state.items.find((item) => item.id === id);
+    if (dismissed && !dismissed.seen) state.unseen = Math.max(0, state.unseen - 1);
+    state.items = state.items.filter((item) => item.id !== id);
+    renderFilters();
+    renderFeed();
+    renderSummary();
+  } catch (error) {
+    setConnection('bad', error.message);
+  }
+}
+
+$('pullBtn').addEventListener('click', startPull);
+$('refreshBtn').addEventListener('click', () => load());
+$('markAllBtn').addEventListener('click', markAllSeen);
+$('reloadBtn').addEventListener('click', () => load());
+
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) load({ quiet: true });
+});
+
+load();
+setInterval(() => load({ quiet: true }), 20_000);

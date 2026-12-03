@@ -1,0 +1,336 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { classifyCondition, collectInventory, inventoryCsv } from '../src/inventory.js';
+import { createHttpServer } from '../src/server.js';
+import {
+  FakeClient,
+  cleanDir,
+  openTestDb,
+  tempDir,
+  testConfig,
+  testLogger,
+} from './support/helpers.js';
+
+const NOW = '2026-12-03T12:00:00.000Z';
+
+// The real config has the new-inventory SRP declared as a subset of all inventory;
+// that is what lets the listing tell a loaner from a retail new car.
+function inventoryConfig(dir) {
+  const config = testConfig(dir);
+  config.crawl.sources = [
+    { id: 'all', label: 'All inventory', startUrl: 'https://www.gilesvolvocars.com/all-inventory/index.htm' },
+    {
+      id: 'new',
+      label: 'New inventory',
+      startUrl: 'https://www.gilesvolvocars.com/new-inventory/index.htm',
+      subsetOf: 'all',
+    },
+  ];
+  return config;
+}
+
+function vehicle(vin, overrides = {}) {
+  return {
+    vin,
+    condition: 'New',
+    year: 2027,
+    make: 'Volvo',
+    model: 'XC60',
+    trim: 'B5 Core',
+    title: '2027 Volvo XC60 B5 Core AWD',
+    stock: '55701',
+    mileage: 8,
+    price: 51994,
+    priceText: '$51,994',
+    status: 'On The Lot',
+    detailUrl: 'https://www.gilesvolvocars.com/new/Volvo/test.htm',
+    sources: ['all', 'new'],
+    ...overrides,
+  };
+}
+
+function seed(db, vin, record, { removedAt = null } = {}) {
+  db.upsertSighting({ vin, record, now: NOW, pollId: 1 });
+  if (removedAt) db.markRemoved({ vin, now: removedAt });
+}
+
+test('condition labels split into new, loaner, pre-owned and unknown', () => {
+  assert.equal(classifyCondition({ condition: 'New' }), 'new');
+  assert.equal(classifyCondition({ condition: 'New', sources: ['all', 'new'] }), 'new');
+  assert.equal(classifyCondition({ condition: 'New', sources: ['all'] }), 'loaner');
+  assert.equal(classifyCondition({ condition: 'Pre-Owned' }), 'pre-owned');
+  assert.equal(classifyCondition({ condition: 'Certified' }), 'pre-owned');
+  assert.equal(classifyCondition({ condition: 'Used', sources: ['all'] }), 'pre-owned');
+  assert.equal(classifyCondition({ title: 'New 2027 Volvo XC60' }), 'new');
+  assert.equal(classifyCondition({ title: 'New 2027 Volvo XC60', sources: ['all'] }), 'loaner');
+  assert.equal(classifyCondition({ title: 'Pre-Owned 2023 Volvo XC40' }), 'pre-owned');
+  assert.equal(classifyCondition({ title: '2022 Volvo XC40' }), 'unknown');
+  assert.equal(classifyCondition({}), 'unknown');
+});
+
+test('collectInventory splits current vehicles and keeps VIN, mileage and price', () => {
+  const dir = tempDir();
+  const config = inventoryConfig(dir);
+  const db = openTestDb(config);
+  try {
+    seed(
+      db,
+      'YV4M22RJ6V1598101',
+      vehicle('YV4M22RJ6V1598101', { year: 2026, mileage: 12, price: 48995, priceText: '$48,995' }),
+    );
+    seed(
+      db,
+      'YV4M22RJ6V1598102',
+      vehicle('YV4M22RJ6V1598102', {
+        condition: 'Pre-Owned',
+        year: 2023,
+        mileage: 31420,
+        price: 38995,
+        priceText: '$38,995',
+        sources: ['all'],
+      }),
+    );
+    seed(
+      db,
+      'YV4M22RJ6V1598103',
+      vehicle('YV4M22RJ6V1598103', {
+        condition: null,
+        title: '2022 Volvo XC40',
+        year: 2022,
+        mileage: 22000,
+        price: 29995,
+      }),
+    );
+    seed(db, 'YV4M22RJ6V1598104', vehicle('YV4M22RJ6V1598104'), { removedAt: NOW });
+    seed(db, 'YV4M22RJ6V1598105', vehicle('YV4M22RJ6V1598105', { year: 2027, mileage: 3 }));
+    seed(
+      db,
+      'YV4M22RJ6V1598106',
+      vehicle('YV4M22RJ6V1598106', {
+        year: 2026,
+        sources: ['all'],
+        mileage: null,
+        price: 45319,
+        priceText: '$45,319',
+      }),
+    );
+
+    const inventory = collectInventory({ db, config });
+    assert.deepEqual(inventory.counts, { total: 5, new: 2, loaner: 1, preOwned: 1, unknown: 1 });
+    assert.deepEqual(
+      inventory.new.map((row) => row.vin),
+      ['YV4M22RJ6V1598105', 'YV4M22RJ6V1598101'],
+    );
+    assert.equal(inventory.new[1].mileage, 12);
+    assert.equal(inventory.new[1].price, 48995);
+    assert.equal(inventory.new[1].priceText, '$48,995');
+    assert.equal(inventory.preOwned[0].vin, 'YV4M22RJ6V1598102');
+    assert.equal(inventory.preOwned[0].mileage, 31420);
+    assert.equal(inventory.loaner[0].vin, 'YV4M22RJ6V1598106');
+    assert.equal(inventory.loaner[0].price, 45319);
+    assert.equal(inventory.unknown[0].vin, 'YV4M22RJ6V1598103');
+    assert.equal(inventory.new[0].priceChangeCount, 0);
+    assert.equal(inventory.new[0].lastChangeAt, null);
+    assert.equal(inventory.new[0].daysSinceChange, null);
+    assert.deepEqual(inventory.new[0].priceChanges, []);
+    assert.ok(
+      !inventory.new
+        .concat(inventory.loaner, inventory.preOwned, inventory.unknown)
+        .some((row) => row.vin === 'YV4M22RJ6V1598104'),
+    );
+  } finally {
+    db.close();
+    cleanDir(dir);
+  }
+});
+
+test('price history per VIN drives days since price change', () => {
+  const dir = tempDir();
+  const config = inventoryConfig(dir);
+  const db = openTestDb(config);
+  const vin = 'YV4M22RJ6V1598311';
+  const fiveDaysAgo = '2026-11-28T12:00:00.000Z';
+  try {
+    seed(db, vin, vehicle(vin, { price: 50994, priceText: '$50,994' }));
+    const firstPoll = db.startPoll({ trigger: 'test', startedAt: '2026-11-27T12:00:00.000Z' });
+    const secondPoll = db.startPoll({ trigger: 'test', startedAt: NOW });
+    db.insertSnapshot({
+      pollId: firstPoll,
+      vin,
+      capturedAt: '2026-11-27T12:00:00.000Z',
+      source: 'all',
+      record: vehicle(vin, { price: 51994 }),
+    });
+    db.insertSnapshot({
+      pollId: secondPoll,
+      vin,
+      capturedAt: NOW,
+      source: 'all',
+      record: vehicle(vin, { price: 50994 }),
+    });
+    db.insertEvent({
+      pollId: secondPoll,
+      vin,
+      type: 'PRICE_CHANGED',
+      priority: 70,
+      createdAt: fiveDaysAgo,
+      message: 'Price drop $1,000: $51,994 → $50,994',
+      payload: {
+        price: { old: 51994, new: 50994, delta: -1000, direction: 'drop' },
+        title: '2027 Volvo XC60 B5 Core',
+      },
+    });
+
+    const inventory = collectInventory({ db, config, now: NOW });
+    const [row] = inventory.new;
+    assert.equal(row.firstPrice, 51994);
+    assert.equal(row.priceChangeCount, 1);
+    assert.equal(row.lastPriceDelta, -1000);
+    assert.equal(row.lastPriceChangeAt, fiveDaysAgo);
+    assert.equal(row.daysSincePriceChange, 5);
+    assert.equal(row.lastChangeType, 'PRICE_CHANGED');
+    assert.equal(row.daysSinceChange, 5);
+    assert.deepEqual(row.priceChanges, [{ at: fiveDaysAgo, old: 51994, new: 50994, delta: -1000 }]);
+  } finally {
+    db.close();
+    cleanDir(dir);
+  }
+});
+
+test('csv export carries the app columns and escapes quotes and commas', () => {
+  const csv = inventoryCsv({
+    new: [
+      {
+        group: 'new',
+        vin: 'YV4M22RJ6V1598106',
+        year: 2027,
+        make: 'Volvo',
+        model: 'XC60',
+        trim: 'B5, "Core"',
+        stock: null,
+        mileage: 8,
+        price: 51994,
+        priceText: '$51,994',
+        firstPrice: 49994,
+        priceChangeCount: 1,
+        lastPriceDelta: -1000,
+        lastPriceChangeAt: NOW,
+        daysSincePriceChange: 0,
+        lastChangeAt: NOW,
+        daysSinceChange: 0,
+        daysOnLot: 6,
+        status: 'On The Lot',
+        condition: 'New',
+        firstSeenAt: NOW,
+        detailUrl: 'https://www.gilesvolvocars.com/new/Volvo/test.htm',
+      },
+    ],
+    loaner: [
+      {
+        group: 'loaner',
+        vin: 'YV4M22RJ6V1598107',
+        year: 2026,
+        make: 'Volvo',
+        model: 'XC40',
+        trim: 'B5 Plus',
+        stock: '55686',
+        mileage: null,
+        price: 42319,
+        priceText: '$42,319',
+        status: 'On The Lot',
+        condition: 'New',
+        firstSeenAt: NOW,
+        detailUrl: 'https://www.gilesvolvocars.com/new/Volvo/test.htm',
+      },
+    ],
+    preOwned: [],
+    unknown: [],
+  });
+
+  const [header, row, loanerRow] = csv.trim().split('\n');
+  assert.equal(
+    header,
+    'group,vin,year,make,model,trim,stock,mileage,price,priceText,firstPrice,priceChangeCount,lastPriceDelta,lastPriceChangeAt,daysSincePriceChange,lastChangeAt,daysSinceChange,daysOnLot,status,condition,firstSeenAt,detailUrl',
+  );
+  assert.match(
+    row,
+    /^new,YV4M22RJ6V1598106,2027,Volvo,XC60,"B5, ""Core""",,8,51994,"\$51,994",49994,1,-1000,/,
+  );
+  assert.match(loanerRow, /^loaner,YV4M22RJ6V1598107,2026,Volvo,XC40,B5 Plus,55686,,42319/);
+});
+
+test('the inventory API returns every list with VIN, mileage and price', async () => {
+  const dir = tempDir();
+  const config = inventoryConfig(dir);
+  const db = openTestDb(config);
+  seed(
+    db,
+    'YV4M22RJ6V1598201',
+    vehicle('YV4M22RJ6V1598201', { mileage: 5, price: 51994 }),
+  );
+  seed(
+    db,
+    'YV4M22RJ6V1598202',
+    vehicle('YV4M22RJ6V1598202', {
+      condition: 'Used',
+      year: 2022,
+      mileage: 41000,
+      price: 32995,
+      priceText: '$32,995',
+      sources: ['all'],
+    }),
+  );
+  seed(
+    db,
+    'YV4M22RJ6V1598203',
+    vehicle('YV4M22RJ6V1598203', {
+      year: 2026,
+      sources: ['all'],
+      mileage: null,
+      price: 45319,
+      priceText: '$45,319',
+    }),
+  );
+  const server = createHttpServer({
+    config,
+    logger: testLogger(),
+    db,
+    scheduler: null,
+    client: new FakeClient(),
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  try {
+    const response = await fetch(`${base}/api/inventory`);
+    assert.equal(response.status, 200);
+    const body = await response.json();
+    assert.equal(body.ok, true);
+    assert.equal(body.counts.new, 1);
+    assert.equal(body.counts.loaner, 1);
+    assert.equal(body.counts.preOwned, 1);
+    assert.equal(body.loaner[0].vin, 'YV4M22RJ6V1598203');
+    assert.equal(body.loaner[0].price, 45319);
+    assert.ok(Array.isArray(body.new[0].priceChanges));
+    assert.equal(body.new[0].priceChangeCount, 0);
+    assert.equal(body.new[0].daysSinceChange, null);
+    assert.equal(body.new[0].vin, 'YV4M22RJ6V1598201');
+    assert.equal(body.new[0].mileage, 5);
+    assert.equal(body.new[0].price, 51994);
+    assert.equal(body.preOwned[0].vin, 'YV4M22RJ6V1598202');
+    assert.equal(body.preOwned[0].price, 32995);
+
+    const csvResponse = await fetch(`${base}/api/inventory.csv`);
+    assert.equal(csvResponse.status, 200);
+    assert.match(csvResponse.headers.get('content-type'), /text\/csv/);
+    assert.match(csvResponse.headers.get('content-disposition'), /inventory\.csv/);
+    const csv = await csvResponse.text();
+    assert.match(csv, /^group,vin,year,make,model,trim,stock,mileage,price,/);
+    assert.match(csv, /YV4M22RJ6V1598201/);
+    assert.match(csv, /YV4M22RJ6V1598202/);
+    assert.match(csv, /^loaner,YV4M22RJ6V1598203,/m);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+    db.close();
+    cleanDir(dir);
+  }
+});

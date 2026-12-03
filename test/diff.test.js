@@ -1,0 +1,159 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { computeChanges } from '../src/diff.js';
+import { testConfig } from './support/helpers.js';
+
+const config = testConfig(process.cwd());
+const now = new Date().toISOString();
+
+function record(vin, overrides = {}) {
+  return {
+    vin,
+    title: `2027 Volvo XC60 ${vin.slice(-4)}`,
+    detailUrl: `https://www.gilesvolvocars.com/new/Volvo/${vin}.htm`,
+    stock: '55701',
+    condition: 'New',
+    price: 50000,
+    status: 'On The Lot',
+    mileage: null,
+    sources: ['all'],
+    ...overrides,
+  };
+}
+
+function prior(vin, overrides = {}) {
+  return {
+    vin,
+    record: record(vin, overrides.record || {}),
+    missingPolls: overrides.missingPolls ?? 0,
+    removedAt: overrides.removedAt ?? null,
+    lastSeenAt: now,
+  };
+}
+
+test('first successful poll is a silent baseline', () => {
+  const current = new Map([
+    ['A', record('A')],
+    ['B', record('B')],
+  ]);
+  const result = computeChanges({ current, previous: [], config, now, baseline: true });
+  assert.equal(result.events.length, 0);
+  assert.equal(result.sightings.length, 2);
+});
+
+test('a new VIN becomes NEW_LISTING', () => {
+  const current = new Map([
+    ['A', record('A')],
+    ['B', record('B', { price: 61000 })],
+  ]);
+  const result = computeChanges({
+    current,
+    previous: [prior('A')],
+    config,
+    now,
+  });
+  assert.equal(result.events.length, 1);
+  assert.equal(result.events[0].type, 'NEW_LISTING');
+  assert.equal(result.events[0].vin, 'B');
+  assert.equal(result.events[0].payload.price, 61000);
+});
+
+test('price moves under $50 are ignored; $50 and up are events', () => {
+  const noisy = computeChanges({
+    current: new Map([['A', record('A', { price: 50049 })]]),
+    previous: [prior('A')],
+    config,
+    now,
+  });
+  assert.equal(noisy.events.filter((event) => event.type === 'PRICE_CHANGED').length, 0);
+
+  const real = computeChanges({
+    current: new Map([['A', record('A', { price: 49950 })]]),
+    previous: [prior('A')],
+    config,
+    now,
+  });
+  const priceEvent = real.events.find((event) => event.type === 'PRICE_CHANGED');
+  assert.ok(priceEvent);
+  assert.equal(priceEvent.payload.price.old, 50000);
+  assert.equal(priceEvent.payload.price.new, 49950);
+  assert.equal(priceEvent.payload.price.delta, -50);
+  assert.match(priceEvent.message, /Price drop \$50/);
+});
+
+test('in-transit → on-the-lot is a high-priority STATUS_CHANGED', () => {
+  const result = computeChanges({
+    current: new Map([['A', record('A', { status: 'On The Lot' })]]),
+    previous: [prior('A', { record: { status: 'In Transit' } })],
+    config,
+    now,
+  });
+  const event = result.events.find((item) => item.type === 'STATUS_CHANGED');
+  assert.ok(event);
+  assert.equal(event.payload.status.old, 'In Transit');
+  assert.equal(event.payload.status.new, 'On The Lot');
+  assert.equal(event.payload.status.arrivedOnLot, true);
+  assert.equal(event.priority, 100);
+});
+
+test('mileage changes are reported, missing mileage is not', () => {
+  const event = computeChanges({
+    current: new Map([['A', record('A', { mileage: 12410 })]]),
+    previous: [prior('A', { record: { mileage: 12340 } })],
+    config,
+    now,
+  }).events.find((item) => item.type === 'MILEAGE_CHANGED');
+  assert.ok(event);
+
+  const noEvent = computeChanges({
+    current: new Map([['A', record('A', { mileage: null })]]),
+    previous: [prior('A', { record: { mileage: 12340 } })],
+    config,
+    now,
+  });
+  assert.equal(noEvent.events.length, 0);
+});
+
+test('a VIN is only removed after two consecutive clean misses', () => {
+  const first = computeChanges({
+    current: new Map([['A', record('A')]]),
+    previous: [prior('A'), prior('B')],
+    config,
+    now,
+  });
+  assert.equal(first.events.filter((event) => event.type === 'REMOVED_OR_SOLD').length, 0);
+  assert.deepEqual(first.missingUpdates, [{ vin: 'B', missingPolls: 1 }]);
+
+  const second = computeChanges({
+    current: new Map([['A', record('A')]]),
+    previous: [prior('A'), prior('B', { missingPolls: 1 })],
+    config,
+    now,
+  });
+  const removal = second.events.find((event) => event.type === 'REMOVED_OR_SOLD');
+  assert.ok(removal);
+  assert.equal(removal.vin, 'B');
+  assert.equal(removal.payload.missingPolls, 2);
+  assert.equal(second.removals[0].vin, 'B');
+});
+
+test('a removed VIN that comes back is a returning NEW_LISTING', () => {
+  const result = computeChanges({
+    current: new Map([['A', record('A')]]),
+    previous: [prior('A', { removedAt: now, missingPolls: 2 })],
+    config,
+    now,
+  });
+  assert.equal(result.events[0].type, 'NEW_LISTING');
+  assert.equal(result.events[0].payload.returning, true);
+});
+
+test('a price becoming known is not a price-change event', () => {
+  const result = computeChanges({
+    current: new Map([['A', record('A', { price: 50000 })]]),
+    previous: [prior('A', { record: { price: null } })],
+    config,
+    now,
+  });
+  assert.equal(result.events.filter((event) => event.type === 'PRICE_CHANGED').length, 0);
+});

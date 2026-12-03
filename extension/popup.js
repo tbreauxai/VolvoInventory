@@ -1,0 +1,160 @@
+import { getChanges, getSummary, markSeen } from './lib/api.js';
+import { getSettings } from './lib/settings.js';
+import { relativeTime, typeClass, typeLabel } from './lib/format.js';
+
+const $ = (id) => document.getElementById(id);
+const state = { settings: null, items: [], unseen: 0, loading: false };
+
+function el(tag, props = {}, children = []) {
+  const node = document.createElement(tag);
+  for (const [key, value] of Object.entries(props)) {
+    if (key === 'className') node.className = value;
+    else if (key === 'textContent') node.textContent = value;
+    else node.setAttribute(key, value);
+  }
+  for (const child of [].concat(children)) if (child) node.append(child);
+  return node;
+}
+
+function setStatus(kind, text) {
+  $('statusDot').className = `dot ${kind === 'ok' ? 'ok' : kind === 'bad' ? 'bad' : ''}`;
+  $('statusText').textContent = text;
+}
+
+function renderItem(item) {
+  const li = el('li', { className: `item ${typeClass(item.type)}${item.seen ? '' : ' unseen'}` });
+  const top = el('div', { className: 'item-top' });
+  top.append(el('span', { className: `pill ${typeClass(item.type)}`, textContent: typeLabel(item.type) }));
+  if (!item.seen) top.append(el('span', { className: 'unseen-dot', title: 'Unseen' }));
+  top.append(el('span', { className: 'item-time', textContent: relativeTime(item.createdAt) }));
+
+  const dismiss = el('button', {
+    type: 'button',
+    className: 'dismiss',
+    title: 'Dismiss',
+    'aria-label': 'Dismiss this change',
+    textContent: '×',
+  });
+  dismiss.addEventListener('click', () => dismissEvent(item.id));
+  top.append(dismiss);
+
+  const title = item.title || (item.type === 'SCRAPE_FAILED' ? 'Scrape failed' : typeLabel(item.type));
+  const link = el('a', {
+    className: 'item-title',
+    href: item.url || '#',
+    target: '_blank',
+    rel: 'noopener noreferrer',
+    textContent: title,
+  });
+  link.addEventListener('click', (event) => {
+    event.preventDefault();
+    if (item.url) chrome.tabs.create({ url: item.url });
+    markSeen({ serverUrl: state.settings.serverUrl, ids: [item.id] }).catch(() => {});
+  });
+
+  const meta = el('div', { className: 'item-meta' });
+  if (item.vin && !['SCRAPE', 'BASELINE'].includes(item.vin)) {
+    meta.append(el('span', { textContent: `VIN ${item.vin}` }));
+  }
+  if (item.payload?.priceText && item.type !== 'PRICE_CHANGED') {
+    meta.append(el('span', { textContent: item.payload.priceText }));
+  }
+  if (item.payload?.price) {
+    const oldPrice = Number(item.payload.price.old);
+    const newPrice = Number(item.payload.price.new);
+    if (
+      item.payload.price.old != null &&
+      item.payload.price.new != null &&
+      Number.isFinite(oldPrice) &&
+      Number.isFinite(newPrice)
+    ) {
+      meta.append(
+        el('span', {
+          textContent: `$${oldPrice.toLocaleString()} → $${newPrice.toLocaleString()}`,
+        }),
+      );
+    }
+  }
+
+  li.append(top, link, el('p', { className: 'item-msg', textContent: item.message }));
+  if (meta.childElementCount) li.append(meta);
+  return li;
+}
+
+function syncBadge(count) {
+  chrome.action.setBadgeText({ text: count > 99 ? '99+' : count > 0 ? String(count) : '' });
+  chrome.action.setBadgeBackgroundColor({ color: '#0a2540' });
+}
+
+function render() {
+  $('unseenLabel').textContent = state.unseen ? `${state.unseen} unseen` : 'All caught up';
+  syncBadge(state.unseen);
+  $('markAllBtn').disabled = state.unseen === 0;
+  const list = $('list');
+  list.textContent = '';
+  for (const item of state.items) list.append(renderItem(item));
+  $('empty').hidden = state.items.length > 0;
+  $('errorBox').hidden = true;
+  $('footNote').textContent = `Updates every ${state.settings?.pollMinutes || 1} min`;
+}
+
+async function load() {
+  if (state.loading) return;
+  state.loading = true;
+  setStatus('', 'Loading…');
+  try {
+    state.settings = await getSettings();
+    $('serverLabel').textContent = new URL(state.settings.serverUrl).host;
+    const [summary, changes] = await Promise.all([
+      getSummary({ serverUrl: state.settings.serverUrl }),
+      getChanges({ serverUrl: state.settings.serverUrl, since: 0, limit: 30 }),
+    ]);
+    state.unseen = summary.unseenCount || 0;
+    state.items = changes.items || [];
+    setStatus('ok', 'Connected');
+    render();
+  } catch (error) {
+    setStatus('bad', 'Server unreachable');
+    $('errorBox').hidden = false;
+    $('errorText').textContent = error.message;
+    $('list').textContent = '';
+    $('empty').hidden = true;
+    $('markAllBtn').disabled = true;
+    if (state.settings) $('serverLabel').textContent = new URL(state.settings.serverUrl).host;
+  } finally {
+    state.loading = false;
+  }
+}
+
+async function markAll() {
+  try {
+    await markSeen({ serverUrl: state.settings.serverUrl, all: true });
+    state.unseen = 0;
+    for (const item of state.items) item.seen = true;
+    render();
+  } catch (error) {
+    setStatus('bad', error.message);
+  }
+}
+
+async function dismissEvent(id) {
+  try {
+    await markSeen({ serverUrl: state.settings.serverUrl, dismiss: [id] });
+    const dismissed = state.items.find((item) => item.id === id);
+    if (dismissed && !dismissed.seen) state.unseen = Math.max(0, state.unseen - 1);
+    state.items = state.items.filter((item) => item.id !== id);
+    render();
+  } catch (error) {
+    setStatus('bad', error.message);
+  }
+}
+
+$('refreshBtn').addEventListener('click', () => load());
+$('markAllBtn').addEventListener('click', markAll);
+$('settingsBtn').addEventListener('click', () => chrome.runtime.openOptionsPage());
+$('errorOptionsBtn').addEventListener('click', () => chrome.runtime.openOptionsPage());
+$('dashboardBtn').addEventListener('click', () => {
+  if (state.settings) chrome.tabs.create({ url: state.settings.serverUrl });
+});
+
+load();

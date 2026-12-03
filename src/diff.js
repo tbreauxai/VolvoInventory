@@ -1,0 +1,226 @@
+import { formatMiles, formatMoney } from './util.js';
+
+export const EVENT_TYPES = [
+  'NEW_LISTING',
+  'STATUS_CHANGED',
+  'PRICE_CHANGED',
+  'REMOVED_OR_SOLD',
+  'MILEAGE_CHANGED',
+  'SCRAPE_FAILED',
+  'BASELINE_RESET',
+];
+
+const PRIORITY = {
+  STATUS_CHANGED_ARRIVAL: 100,
+  BASELINE_RESET: 95,
+  SCRAPE_FAILED: 90,
+  NEW_LISTING: 80,
+  PRICE_CHANGED_DROP: 70,
+  PRICE_CHANGED_RISE: 50,
+  REMOVED_OR_SOLD: 40,
+  MILEAGE_CHANGED: 20,
+};
+
+function basePayload(record) {
+  return {
+    vin: record.vin,
+    title: record.title,
+    url: record.detailUrl,
+    stock: record.stock,
+    condition: record.condition,
+    bodyStyle: record.bodyStyle,
+    driveline: record.driveline,
+    exteriorColor: record.exteriorColor,
+    interiorColor: record.interiorColor,
+    priceText: record.priceText,
+    msrpText: record.msrpText,
+    status: record.status,
+    mileage: record.mileage,
+    sources: record.sources || [],
+  };
+}
+
+function newListingEvent(record, { returning = false } = {}) {
+  return {
+    vin: record.vin,
+    type: 'NEW_LISTING',
+    priority: PRIORITY.NEW_LISTING,
+    message: `${returning ? 'Listing returned' : 'New listing'}: ${record.title}${
+      record.priceText ? ` — ${record.priceText}` : ''
+    }`,
+    url: record.detailUrl,
+    payload: {
+      ...basePayload(record),
+      price: record.price,
+      returning,
+    },
+  };
+}
+
+export function baselineResetEvent({ previousCount, newCount, retiredCount, threshold }) {
+  return {
+    vin: 'BASELINE',
+    type: 'BASELINE_RESET',
+    priority: PRIORITY.BASELINE_RESET,
+    message: `Baseline reset: accepted ${newCount} vehicles (previous ${
+      previousCount ?? 'none'
+    }); ${retiredCount} prior listing${retiredCount === 1 ? '' : 's'} retired without sold alerts`,
+    url: null,
+    payload: { previousCount, newCount, retiredCount, threshold },
+  };
+}
+
+export function scrapeFailedEvent({ message, previousCount, vehiclesSeen, reason, retryMinutes }) {
+  return {
+    vin: 'SCRAPE',
+    type: 'SCRAPE_FAILED',
+    priority: PRIORITY.SCRAPE_FAILED,
+    message,
+    url: null,
+    payload: {
+      reason,
+      previousCount,
+      vehiclesSeen,
+      retryMinutes: retryMinutes ?? null,
+    },
+  };
+}
+
+export function computeChanges({
+  current,
+  previous,
+  config,
+  now,
+  baseline = false,
+  allowRemovals = true,
+}) {
+  const events = [];
+  const sightings = [];
+  const missingUpdates = [];
+  const removals = [];
+  const previousByVin = new Map(previous.map((vehicle) => [vehicle.vin, vehicle]));
+  const minPrice = Number(config.changes.minPriceChange) || 0;
+  const minMileage = Number(config.changes.minMileageChange) || 0;
+
+  for (const record of current.values()) {
+    sightings.push(record);
+    const prior = previousByVin.get(record.vin);
+
+    if (!prior) {
+      if (!baseline) events.push(newListingEvent(record));
+      continue;
+    }
+    if (baseline) continue;
+
+    if (prior.removedAt) {
+      events.push(newListingEvent(record, { returning: true }));
+      continue;
+    }
+
+    const oldRecord = prior.record || {};
+
+    if (
+      typeof oldRecord.price === 'number' &&
+      typeof record.price === 'number' &&
+      Math.abs(record.price - oldRecord.price) >= minPrice
+    ) {
+      const delta = record.price - oldRecord.price;
+      const direction = delta < 0 ? 'drop' : 'increase';
+      events.push({
+        vin: record.vin,
+        type: 'PRICE_CHANGED',
+        priority: delta < 0 ? PRIORITY.PRICE_CHANGED_DROP : PRIORITY.PRICE_CHANGED_RISE,
+        message: `Price ${direction} ${formatMoney(Math.abs(delta))}: ${formatMoney(
+          oldRecord.price,
+        )} → ${formatMoney(record.price)} — ${record.title}`,
+        url: record.detailUrl || oldRecord.detailUrl,
+        payload: {
+          ...basePayload(record),
+          price: { old: oldRecord.price, new: record.price, delta, direction },
+        },
+      });
+    }
+
+    if (oldRecord.status && record.status && oldRecord.status !== record.status) {
+      const arrivedOnLot = record.status === 'On The Lot' && oldRecord.status !== 'On The Lot';
+      events.push({
+        vin: record.vin,
+        type: 'STATUS_CHANGED',
+        priority: arrivedOnLot ? PRIORITY.STATUS_CHANGED_ARRIVAL : 60,
+        message: `Status ${oldRecord.status} → ${record.status}${
+          arrivedOnLot ? ' (arrived)' : ''
+        } — ${record.title}`,
+        url: record.detailUrl || oldRecord.detailUrl,
+        payload: {
+          ...basePayload(record),
+          status: { old: oldRecord.status, new: record.status, arrivedOnLot },
+        },
+      });
+    }
+
+    if (
+      typeof oldRecord.mileage === 'number' &&
+      typeof record.mileage === 'number' &&
+      Math.abs(record.mileage - oldRecord.mileage) >= minMileage
+    ) {
+      events.push({
+        vin: record.vin,
+        type: 'MILEAGE_CHANGED',
+        priority: PRIORITY.MILEAGE_CHANGED,
+        message: `Mileage ${formatMiles(oldRecord.mileage)} → ${formatMiles(record.mileage)} — ${record.title}`,
+        url: record.detailUrl || oldRecord.detailUrl,
+        payload: {
+          ...basePayload(record),
+          mileage: { old: oldRecord.mileage, new: record.mileage },
+        },
+      });
+    }
+  }
+
+  if (!baseline && allowRemovals) {
+    const requiredMisses = Number(config.changes.removalMissedPolls) || 2;
+    for (const prior of previous) {
+      if (current.has(prior.vin) || prior.removedAt) continue;
+      const missingPolls = (prior.missingPolls || 0) + 1;
+      if (missingPolls >= requiredMisses) {
+        removals.push({ vin: prior.vin, missingPolls });
+        const record = prior.record || {};
+        events.push({
+          vin: prior.vin,
+          type: 'REMOVED_OR_SOLD',
+          priority: PRIORITY.REMOVED_OR_SOLD,
+          message: `Removed or sold after ${missingPolls} clean polls: ${record.title || prior.vin}`,
+          url: record.detailUrl || null,
+          payload: {
+            ...basePayload(record),
+            missingPolls,
+            lastSeenAt: prior.lastSeenAt,
+          },
+        });
+      } else {
+        missingUpdates.push({ vin: prior.vin, missingPolls });
+      }
+    }
+  }
+
+  return {
+    events,
+    sightings,
+    missingUpdates,
+    removals,
+    baseline,
+    removalDetection: {
+      allowed: Boolean(allowRemovals),
+      reason: allowRemovals ? null : 'pagination totals not verified',
+    },
+    stats: {
+      current: current.size,
+      previous: previous.length,
+      newListings: events.filter((event) => event.type === 'NEW_LISTING').length,
+      removals: removals.length,
+      priceChanges: events.filter((event) => event.type === 'PRICE_CHANGED').length,
+      statusChanges: events.filter((event) => event.type === 'STATUS_CHANGED').length,
+      mileageChanges: events.filter((event) => event.type === 'MILEAGE_CHANGED').length,
+    },
+  };
+}

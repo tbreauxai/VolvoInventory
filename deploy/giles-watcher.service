@@ -1,0 +1,34 @@
+[Unit]
+Description=Giles Volvo inventory watcher
+Documentation=file:///opt/giles-watcher/README.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=giles
+Group=giles
+WorkingDirectory=/opt/giles-watcher
+# .env is optional; the leading "-" keeps the unit valid when it is absent.
+EnvironmentFile=-/opt/giles-watcher/.env
+ExecStart=/usr/bin/env node src/cli.js serve
+Restart=on-failure
+RestartSec=15
+KillSignal=SIGTERM
+TimeoutStopSec=20
+SyslogIdentifier=giles-watcher
+# stdout/stderr go to journald, which rotates and caps them for you.
+StandardOutput=journal
+StandardError=journal
+
+# The watcher only needs to write data/ (SQLite plus raw HTML).
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/giles-watcher/data
+RestrictSUIDSGID=true
+LockPersonality=true
+
+[Install]
+WantedBy=multi-user.target
