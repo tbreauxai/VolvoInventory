@@ -173,7 +173,23 @@ async function navigateAndReadTab(tabId, url) {
   return result;
 }
 
-const FALLBACK_BR_MODELS = ['xc90', 'xc60', 'xc40', 'ex90', 'ex30', 's60', 's90', 'v60', 'c40'];
+const FALLBACK_BR_MODELS = [
+  'xc90',
+  'xc90-plug-in-hybrid',
+  'xc60',
+  'xc60-plug-in-hybrid',
+  'xc40',
+  'ex90',
+  'ex40',
+  'ex30',
+  'ec40',
+  's60',
+  's90',
+  'v60',
+  'v60-cross-country',
+  'v90-cross-country',
+  'c40',
+];
 
 export async function captureBatonRouge(apiBase, onProgress = () => {}) {
   onProgress('Baton Rouge: opening background tab…');
@@ -184,14 +200,26 @@ export async function captureBatonRouge(apiBase, onProgress = () => {}) {
       tab.id,
       'https://www.volvocarsbatonrouge.com/inventory/new',
     );
-    const pages = [{ url: overview.url, html: overview.html }];
+    const pages = [];
 
-    const modelUrls = overview.modelUrls?.length
-      ? overview.modelUrls
-      : FALLBACK_BR_MODELS.map(
-          (slug) =>
-            `https://www.volvocarsbatonrouge.com/inventory/new/volvo/${slug}?paymenttype=cash&instock=true&intransit=true&inproduction=true`,
-        );
+    const seenPaths = new Set();
+    const modelUrls = [];
+    const addModelUrl = (raw) => {
+      try {
+        const u = new URL(raw);
+        if (seenPaths.has(u.pathname)) return;
+        seenPaths.add(u.pathname);
+        modelUrls.push(u.toString());
+      } catch {
+        // ignore
+      }
+    };
+    for (const u of overview.modelUrls || []) addModelUrl(u);
+    for (const slug of FALLBACK_BR_MODELS) {
+      addModelUrl(
+        `https://www.volvocarsbatonrouge.com/inventory/new/volvo/${slug}?paymenttype=cash&instock=true&intransit=true&inproduction=true`,
+      );
+    }
 
     const visited = new Set([overview.url]);
     for (let i = 0; i < modelUrls.length; i += 1) {
@@ -201,9 +229,9 @@ export async function captureBatonRouge(apiBase, onProgress = () => {}) {
       onProgress(`Baton Rouge: model ${i + 1}/${modelUrls.length}…`);
 
       const page1 = await navigateAndReadTab(tab.id, baseUrl);
-      pages.push({ url: page1.url, html: page1.html });
+      if (page1.cardCount > 0) pages.push({ url: page1.url, html: page1.html });
 
-      const cardsPerPage = page1.cardCount || 10;
+      const cardsPerPage = Math.max(page1.cardCount || 0, 10);
       const totalPages =
         page1.resultsCount > cardsPerPage
           ? Math.min(8, Math.ceil(page1.resultsCount / cardsPerPage))
@@ -216,9 +244,13 @@ export async function captureBatonRouge(apiBase, onProgress = () => {}) {
         visited.add(nextStr);
         onProgress(`Baton Rouge: model ${i + 1}/${modelUrls.length} (p.${p})…`);
         const nextPage = await navigateAndReadTab(tab.id, nextStr);
-        pages.push({ url: nextPage.url, html: nextPage.html });
+        if (nextPage.cardCount > 0) pages.push({ url: nextPage.url, html: nextPage.html });
+        if (nextPage.cardCount < cardsPerPage) break;
       }
     }
+
+    // Put overview last so SRP model cards win over overview JSON-LD while keeping the store-wide total.
+    pages.push({ url: overview.url, html: overview.html });
 
     onProgress(`Baton Rouge: uploading ${pages.length} page(s)…`);
     const post = await fetch(`${apiBase}/api/capture?site=baton-rouge`, {

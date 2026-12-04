@@ -741,9 +741,15 @@ function finalizeVehicle(record, pageUrl, config, warnings) {
   if (!out.title) {
     out.title = [out.year, out.make, out.model, out.trim].filter(Boolean).join(' ').trim() || out.vin;
   }
-  if (!out.priceText && out.price != null) out.priceText = formatMoney(out.price);
-  if (!out.msrpText && out.msrp != null) out.msrpText = formatMoney(out.msrp);
-  if (!out.savingsText && out.savings != null) out.savingsText = formatMoney(out.savings);
+  if ((!out.priceText || /^\d+(?:\.\d+)?$/.test(out.priceText)) && out.price != null) {
+    out.priceText = formatMoney(out.price);
+  }
+  if ((!out.msrpText || /^\d+(?:\.\d+)?$/.test(out.msrpText)) && out.msrp != null) {
+    out.msrpText = formatMoney(out.msrp);
+  }
+  if ((!out.savingsText || /^\d+(?:\.\d+)?$/.test(out.savingsText)) && out.savings != null) {
+    out.savingsText = formatMoney(out.savings);
+  }
 
   out.price ??= null;
   out.status ??= null;
@@ -1038,10 +1044,16 @@ export function extractPageSrpFast(html, pageUrl, config) {
     const summaryPrice = /-price-summary-value"[^>]*>([\d,]+)</.exec(card)?.[1];
     const image = /<img\b[^>]*\bsrc="(https:\/\/content\.[^"]+)"/.exec(card)?.[1];
     const condition = /\/viewdetails\/(new|used|certified)\//i.exec(href || '')?.[1] || null;
+    const stock =
+      /\bdata-stock="([A-Z0-9-]+)"/i.exec(card)?.[1] ||
+      /stockNumber&quot;:&quot;([A-Z0-9-]+)&quot;/i.exec(card)?.[1] ||
+      /\bStock\s*#?\s*:?\s*(?:<[^>]+>\s*)*([A-Z0-9-]{3,16})/i.exec(card)?.[1] ||
+      null;
 
     const finalized = finalizeVehicle(
       {
         vin,
+        stock,
         title: title ? normalizeWhitespace(decodeEntities(title)) : null,
         price: ctaPrice ?? summaryPrice ?? null,
         msrp: summaryPrice ?? null,
