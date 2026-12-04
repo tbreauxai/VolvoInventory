@@ -304,3 +304,45 @@ button { font: inherit; }
 }
 .site-tabs .chip[aria-selected="true"] { background: #fff; color: var(--navy); border-color: #fff; }
 .site-tabs .chip .count { opacity: 0.8; margin-left: 6px; }
+
+/* Top-level view tabs: Manager vs Store Explorer */
+.view-tabs {
+  display: flex;
+  gap: 0;
+  margin-bottom: 18px;
+  border-bottom: 1px solid var(--line);
+}
+.view-tab {
+  flex: 1;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  padding: 10px 16px;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--muted);
+  background: #fff;
+  cursor: pointer;
+  transition: color 120ms ease, border-color 120ms ease;
+}
+.view-tab:hover { color: var(--ink); }
+.view-tab[aria-selected="true"] {
+  color: var(--navy);
+  border-bottom-color: var(--navy);
+  background: #f8fafc;
+}
+.view-tab:focus-visible { outline: 2px solid var(--blue); outline-offset: -2px; }
+
+.manager-panel { display: grid; gap: 18px; }
+.manager-panel[hidden] { display: none; }
+.manager-sections { display: grid; gap: 18px; }
+.manager-block h3 {
+  font-size: 15px;
+  margin: 0 0 8px;
+  color: #33465c;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+.manager-table-wrap { max-height: 420px; overflow: auto; border: 1px solid var(--line); border-radius: 12px; }
+@media (max-width: 600px) {
+  .view-tab { padding: 8px 12px; font-size: 13px; }
+}

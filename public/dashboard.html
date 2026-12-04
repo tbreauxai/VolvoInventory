@@ -34,6 +34,11 @@
     </header>
 
     <main class="wrap">
+      <nav class="view-tabs" role="tablist" aria-label="Dashboard view">
+        <button type="button" class="view-tab" role="tab" aria-selected="true" data-view="manager">Manager</button>
+        <button type="button" class="view-tab" role="tab" aria-selected="false" data-view="store">Store Explorer</button>
+      </nav>
+
       <section class="hero">
         <div class="hero-copy">
           <div class="site-tabs" id="siteTabs" role="tablist" aria-label="Tracked store"></div>
@@ -63,6 +68,33 @@
             <dd id="statStatus">—</dd>
           </div>
         </dl>
+      </section>
+
+      <section class="panel manager-panel" id="managerView" aria-labelledby="managerTitle">
+        <div class="panel-head">
+          <div>
+            <h2 id="managerTitle">Manager View</h2>
+            <p class="muted">24-hour price changes and pre-owned vehicles needing price review (Giles home inventory).</p>
+          </div>
+        </div>
+
+        <div class="manager-sections">
+          <div class="manager-block">
+            <h3>Price Changes (Last 24 Hours)</h3>
+            <div class="table-scroll">
+              <table class="inventory-table" id="managerPriceTable" aria-label="24-hour price changes"></table>
+            </div>
+            <p class="muted small" id="managerPriceEmpty" hidden>No price changes in the last 24 hours.</p>
+          </div>
+
+          <div class="manager-block">
+            <h3>Pre-Owned Needing Price Review (6+ Days)</h3>
+            <div class="table-scroll">
+              <table class="inventory-table" id="managerStaleTable" aria-label="Pre-owned needing price review"></table>
+            </div>
+            <p class="muted small" id="managerStaleEmpty" hidden>No pre-owned vehicles needing price review.</p>
+          </div>
+        </div>
       </section>
 
       <section class="panel search-panel" aria-labelledby="searchTitle">

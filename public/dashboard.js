@@ -19,6 +19,7 @@ const state = {
   error: null,
   sites: [],
   siteId: 'giles',
+  view: 'manager',
 };
 
 const pull = { running: false, message: '', timer: null };
@@ -651,6 +652,213 @@ function renderInventory() {
   renderSearch();
 }
 
+async function loadManagerView() {
+  const [inventoryResult, changesResult] = await Promise.allSettled([
+    api('/api/inventory?site=giles'),
+    api('/api/changes?site=giles&type=PRICE_CHANGED&limit=200'),
+  ]);
+
+  let gilesInventory = null;
+  let priceChanges = [];
+
+  if (inventoryResult.status === 'fulfilled') {
+    gilesInventory = inventoryResult.value;
+  }
+  if (changesResult.status === 'fulfilled') {
+    priceChanges = changesResult.value.items || [];
+  }
+
+  // 24h Price Changes: filter PRICE_CHANGED events within the last 24 hours, sorted newest first.
+  const now = Date.now();
+  const twentyFourHours = 24 * 60 * 60 * 1000;
+  const recentChanges = priceChanges
+    .filter((item) => {
+      const createdAt = item.createdAt;
+      if (!createdAt) return false;
+      return now - Date.parse(createdAt) <= twentyFourHours;
+    })
+    .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
+
+  // 6-Day Stale Pre-Owned (Giles): preOwned rows with daysSincePriceChange >= 6,
+  // or daysSincePriceChange == null and daysOnLot >= 6. Sort descending by stale days.
+  const stalePreOwned = [];
+  if (gilesInventory?.preOwned) {
+    for (const row of gilesInventory.preOwned) {
+      const daysSincePriceChange = row.daysSincePriceChange;
+      const daysOnLot = row.daysOnLot ?? 0;
+      if (daysSincePriceChange != null && daysSincePriceChange >= 6) {
+        stalePreOwned.push({ ...row, staleDays: daysSincePriceChange });
+      } else if (daysSincePriceChange == null && daysOnLot >= 6) {
+        stalePreOwned.push({ ...row, staleDays: daysOnLot });
+      }
+    }
+    stalePreOwned.sort((a, b) => (b.staleDays ?? 0) - (a.staleDays ?? 0));
+  }
+
+  renderManagerView(recentChanges, stalePreOwned);
+}
+
+function renderManagerView(priceChanges, stalePreOwned) {
+  const priceTable = $('managerPriceTable');
+  const staleTable = $('managerStaleTable');
+  const priceEmpty = $('managerPriceEmpty');
+  const staleEmpty = $('managerStaleEmpty');
+
+  // --- 24h Price Changes table ---
+  priceTable.textContent = '';
+  if (priceChanges.length === 0) {
+    priceEmpty.hidden = false;
+  } else {
+    priceEmpty.hidden = true;
+    const head = el('tr');
+    for (const label of ['Vehicle', 'Stock #', 'VIN', 'Old → New', 'Delta', 'Time ago', 'VDP']) {
+      head.append(el('th', { textContent: label }));
+    }
+    const thead = el('thead');
+    thead.append(head);
+    priceTable.append(thead);
+
+    const tbody = el('tbody');
+    for (const item of priceChanges) {
+      const row = el('tr');
+      const payload = item.payload || {};
+      const price = payload.price || {};
+      const oldPrice = Number(price.old);
+      const newPrice = Number(price.new);
+      const delta = newPrice - oldPrice;
+
+      const vehicle = el('td');
+      const label =
+        [payload.year, payload.make, payload.model, payload.trim].filter(Boolean).join(' ') ||
+        payload.title ||
+        '—';
+      vehicle.append(
+        item.url
+          ? el('a', {
+              href: item.url,
+              target: '_blank',
+              rel: 'noopener noreferrer',
+              textContent: label,
+            })
+          : label,
+      );
+      if (payload.stock) vehicle.append(el('span', { className: 'sub', textContent: `Stock ${payload.stock}` }));
+      row.append(vehicle);
+
+      row.append(el('td', { className: 'num', textContent: payload.stock || '—' }));
+      row.append(el('td', { className: 'vin', textContent: item.vin || payload.vin || '—' }));
+
+      const priceCell = el('td', { className: 'num' });
+      if (price.old != null && price.new != null) {
+        priceCell.append(el('span', { textContent: `${moneyFmt.format(oldPrice)} → ${moneyFmt.format(newPrice)}` }));
+      } else {
+        priceCell.textContent = '—';
+      }
+      row.append(priceCell);
+
+      const deltaCell = el('td', { className: 'num' });
+      if (Number.isFinite(delta)) {
+        const deltaText = delta >= 0 ? `+${moneyFmt.format(delta)}` : moneyFmt.format(delta);
+        deltaCell.append(
+          el('span', { className: `price-move ${delta < 0 ? 'price-down' : 'price-up'}`, textContent: deltaText }),
+        );
+      } else {
+        deltaCell.textContent = '—';
+      }
+      row.append(deltaCell);
+
+      row.append(el('td', { className: 'num', textContent: relativeTime(item.createdAt) }));
+
+      const vdpCell = el('td');
+      if (item.url) {
+        vdpCell.append(
+          el('a', {
+            className: 'btn btn-ghost btn-mini',
+            href: item.url,
+            target: '_blank',
+            rel: 'noopener noreferrer',
+            textContent: 'View',
+          }),
+        );
+      } else {
+        vdpCell.textContent = '—';
+      }
+      row.append(vdpCell);
+
+      tbody.append(row);
+    }
+    priceTable.append(tbody);
+  }
+
+  // --- 6-Day Stale Pre-Owned table ---
+  staleTable.textContent = '';
+  if (stalePreOwned.length === 0) {
+    staleEmpty.hidden = false;
+  } else {
+    staleEmpty.hidden = true;
+    const head = el('tr');
+    for (const label of ['Vehicle', 'Stock #', 'VIN', 'Current Price', 'Days since change', 'Days on lot', 'VDP']) {
+      head.append(el('th', { textContent: label }));
+    }
+    const thead = el('thead');
+    thead.append(head);
+    staleTable.append(thead);
+
+    const tbody = el('tbody');
+    for (const row of stalePreOwned) {
+      const tr = el('tr');
+
+      const vehicle = el('td');
+      const label =
+        [row.year, row.make, row.model, row.trim].filter(Boolean).join(' ') || row.title || '—';
+      vehicle.append(
+        row.detailUrl
+          ? el('a', {
+              href: row.detailUrl,
+              target: '_blank',
+              rel: 'noopener noreferrer',
+              textContent: label,
+            })
+          : label,
+      );
+      if (row.stock) vehicle.append(el('span', { className: 'sub', textContent: `Stock ${row.stock}` }));
+      tr.append(vehicle);
+
+      tr.append(el('td', { className: 'num', textContent: row.stock || '—' }));
+      tr.append(el('td', { className: 'vin', textContent: row.vin || '—' }));
+      tr.append(
+        el('td', {
+          className: 'num',
+          textContent: row.priceText || (row.price != null ? moneyFmt.format(row.price) : '—'),
+        }),
+      );
+
+      const daysSinceChange = row.daysSincePriceChange != null ? row.daysSincePriceChange : '—';
+      tr.append(el('td', { className: 'num', textContent: daysSinceChange === '—' ? '—' : `${daysSinceChange}d` }));
+      tr.append(el('td', { className: 'num', textContent: row.daysOnLot != null ? `${row.daysOnLot}d` : '—' }));
+
+      const vdpCell = el('td');
+      if (row.detailUrl) {
+        vdpCell.append(
+          el('a', {
+            className: 'btn btn-ghost btn-mini',
+            href: row.detailUrl,
+            target: '_blank',
+            rel: 'noopener noreferrer',
+            textContent: 'View',
+          }),
+        );
+      } else {
+        vdpCell.textContent = '—';
+      }
+      tr.append(vdpCell);
+
+      tbody.append(tr);
+    }
+    staleTable.append(tbody);
+  }
+}
+
 function hasExtensionBridge() {
   return document.documentElement.dataset.volvoExtension === '1';
 }
@@ -833,6 +1041,34 @@ function selectSite(siteId) {
   load();
 }
 
+function selectView(view) {
+  if (!view || view === state.view) return;
+  state.view = view;
+  try {
+    localStorage.setItem('watcher.view', view);
+  } catch {
+    // private mode: selection just does not persist
+  }
+  const address = new URL(window.location.href);
+  address.searchParams.set('view', view);
+  window.history.replaceState({}, '', address);
+  renderViewTabs();
+  renderAll();
+  if (view === 'manager') {
+    void loadManagerView();
+  }
+}
+
+function renderViewTabs() {
+  const container = document.querySelector('.view-tabs');
+  if (!container) return;
+  for (const btn of container.querySelectorAll('.view-tab')) {
+    const active = btn.dataset.view === state.view;
+    btn.setAttribute('aria-selected', String(active));
+    btn.classList.toggle('active', active);
+  }
+}
+
 // The local Node server serves a single store and has no /api/sites, so a failed lookup falls
 // back to one implicit site instead of breaking the page.
 async function loadSites() {
@@ -872,6 +1108,7 @@ async function loadSites() {
 }
 
 function renderAll() {
+  renderViewTabs();
   renderSiteTabs();
   renderSiteHeader();
   renderSummary();
@@ -880,6 +1117,16 @@ function renderAll() {
   renderFeed();
   renderInventory();
   renderHealth();
+
+  const managerView = $('managerView');
+  const storePanels = document.querySelectorAll('.panel:not(.manager-panel)');
+  if (state.view === 'manager') {
+    managerView.hidden = false;
+    for (const panel of storePanels) panel.hidden = true;
+  } else {
+    managerView.hidden = true;
+    for (const panel of storePanels) panel.hidden = false;
+  }
 }
 
 async function load({ quiet = false } = {}) {
@@ -911,6 +1158,9 @@ async function load({ quiet = false } = {}) {
 
   state.loading = false;
   renderAll();
+  if (state.view === 'manager') {
+    await loadManagerView();
+  }
 }
 
 async function markSeen(ids) {
@@ -973,6 +1223,10 @@ $('searchClearBtn').addEventListener('click', () => {
   $('searchInput').focus();
 });
 
+document.querySelectorAll('.view-tab').forEach((btn) => {
+  btn.addEventListener('click', () => selectView(btn.dataset.view));
+});
+
 document.addEventListener('visibilitychange', () => {
   if (!document.hidden) load({ quiet: true });
 });
@@ -998,6 +1252,15 @@ if ('serviceWorker' in navigator) {
 
 async function init() {
   await loadSites();
+  const params = new URL(window.location.href).searchParams;
+  const requestedView = params.get('view');
+  const requestedSite = params.get('site');
+  if (requestedView === 'store' || requestedView === 'manager') {
+    state.view = requestedView;
+  } else if (requestedSite && requestedSite !== 'giles') {
+    state.view = 'store';
+  }
+  renderViewTabs();
   renderSiteTabs();
   renderSiteHeader();
   await load();

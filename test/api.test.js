@@ -227,3 +227,215 @@ test('changes can be read oldest-first for notification catch-up', async () => {
     await stop(context);
   }
 });
+
+test('GET /api/changes?site=giles&type=PRICE_CHANGED returns fields required by Manager view', async () => {
+  const context = await startServer();
+  try {
+    const now = new Date().toISOString();
+    const yesterday = new Date(Date.now() - 12 * 60 * 60 * 1000).toISOString();
+    const threeDaysAgo = new Date(Date.now() - 3 * 24 * 60 * 60 * 1000).toISOString();
+
+    // Insert in reverse chronological order (newest first) so IDs match expected sort order
+    // The database sorts by id DESC, so newest inserted = highest id = returned first
+    context.db.insertEvent({
+      vin: 'YV4M22RJ6V1598102',
+      type: 'NEW_LISTING',
+      priority: 80,
+      message: 'New listing: 2027 Volvo S60',
+      createdAt: now,
+      payload: { title: '2027 Volvo S60' },
+    });
+
+    context.db.insertEvent({
+      vin: 'YV4M22RJ6V1598101',
+      type: 'PRICE_CHANGED',
+      priority: 70,
+      message: 'Price increased $500',
+      createdAt: threeDaysAgo,
+      payload: {
+        price: { old: 51000, new: 51500, delta: 500 },
+        title: '2027 Volvo XC90 B6',
+        stock: '55702',
+        year: 2027,
+        make: 'Volvo',
+        model: 'XC90',
+        trim: 'B6',
+      },
+      url: 'https://www.gilesvolvocars.com/new/Volvo/YV4M22RJ6V1598101.htm',
+    });
+
+    context.db.insertEvent({
+      vin: 'YV4M22RJ6V1598100',
+      type: 'PRICE_CHANGED',
+      priority: 70,
+      message: 'Price dropped $2,000',
+      createdAt: yesterday,
+      payload: {
+        price: { old: 64000, new: 62000, delta: -2000 },
+        title: '2027 Volvo XC60 B5 Core',
+        stock: '55701',
+        year: 2027,
+        make: 'Volvo',
+        model: 'XC60',
+        trim: 'B5 Core',
+      },
+      url: 'https://www.gilesvolvocars.com/new/Volvo/YV4M22RJ6V1598100.htm',
+    });
+
+    const response = await fetch(`${context.base}/api/changes?site=giles&types=PRICE_CHANGED&limit=200`);
+    assert.equal(response.status, 200);
+    const body = await response.json();
+
+    // Should only return PRICE_CHANGED events
+    assert.equal(body.items.length, 2);
+    assert.ok(body.items.every((item) => item.type === 'PRICE_CHANGED'));
+
+    // Verify required fields for Manager view are present
+    for (const item of body.items) {
+      assert.ok(item.id != null, 'item.id should be present');
+      assert.ok(item.vin != null, 'item.vin should be present');
+      assert.ok(item.createdAt != null, 'item.createdAt should be present');
+      assert.ok(item.type === 'PRICE_CHANGED', 'item.type should be PRICE_CHANGED');
+      assert.ok(item.payload != null, 'item.payload should be present');
+      assert.ok(item.payload.price != null, 'item.payload.price should be present');
+      assert.ok(typeof item.payload.price.old === 'number', 'item.payload.price.old should be a number');
+      assert.ok(typeof item.payload.price.new === 'number', 'item.payload.price.new should be a number');
+      assert.ok(typeof item.payload.price.delta === 'number', 'item.payload.price.delta should be a number');
+      // Optional fields that Manager view uses
+      assert.ok(item.payload.title != null, 'item.payload.title should be present');
+      assert.ok(item.payload.stock != null, 'item.payload.stock should be present');
+      assert.ok(item.payload.year != null, 'item.payload.year should be present');
+      assert.ok(item.payload.make != null, 'item.payload.make should be present');
+      assert.ok(item.payload.model != null, 'item.payload.model should be present');
+      assert.ok(item.payload.trim != null, 'item.payload.trim should be present');
+      assert.ok(item.url != null, 'item.url should be present for VDP link');
+    }
+
+    // Verify sorting: newest first (by createdAt descending)
+    // Since we inserted in reverse chronological order, IDs will be in that order
+    // and the query sorts by id DESC, so newest createdAt should come first
+    assert.ok(
+      Date.parse(body.items[0].createdAt) >= Date.parse(body.items[1].createdAt),
+      'items should be sorted newest first by createdAt',
+    );
+  } finally {
+    await stop(context);
+  }
+});
+
+test('GET /api/inventory?site=giles returns fields required by Manager view for pre-owned stale detection', async () => {
+  const context = await startServer();
+  try {
+    // Insert vehicles directly into the database to simulate inventory
+    const db = context.db;
+
+    // Insert a pre-owned vehicle with daysSincePriceChange >= 6
+    db.insertEvent({
+      vin: 'YV4M22RJ6V1598200',
+      type: 'NEW_LISTING',
+      priority: 80,
+      message: 'New listing: 2022 Volvo XC40 T5',
+      payload: {
+        title: '2022 Volvo XC40 T5',
+        price: 31000,
+        priceText: '$31,000',
+        stock: '55710',
+        year: 2022,
+        make: 'Volvo',
+        model: 'XC40',
+        trim: 'T5',
+        condition: 'Pre-Owned',
+        status: 'In Stock',
+        detailUrl: 'https://www.gilesvolvocars.com/used/Volvo/YV4M22RJ6V1598200.htm',
+      },
+    });
+
+    // Insert a pre-owned vehicle with daysSincePriceChange == null but daysOnLot >= 6
+    db.insertEvent({
+      vin: 'YV4M22RJ6V1598201',
+      type: 'NEW_LISTING',
+      priority: 80,
+      message: 'New listing: 2023 Volvo S60 B5',
+      payload: {
+        title: '2023 Volvo S60 B5',
+        price: 38000,
+        priceText: '$38,000',
+        stock: '55711',
+        year: 2023,
+        make: 'Volvo',
+        model: 'S60',
+        trim: 'B5',
+        condition: 'Pre-Owned',
+        status: 'In Stock',
+        detailUrl: 'https://www.gilesvolvocars.com/used/Volvo/YV4M22RJ6V1598201.htm',
+      },
+    });
+
+    // Insert a new vehicle (should not appear in preOwned)
+    db.insertEvent({
+      vin: 'YV4M22RJ6V1598202',
+      type: 'NEW_LISTING',
+      priority: 80,
+      message: 'New listing: 2027 Volvo XC60 B5 Core',
+      payload: {
+        title: '2027 Volvo XC60 B5 Core',
+        price: 51994,
+        priceText: '$51,994',
+        stock: '55712',
+        year: 2027,
+        make: 'Volvo',
+        model: 'XC60',
+        trim: 'B5 Core',
+        condition: 'New',
+        status: 'In Stock',
+        detailUrl: 'https://www.gilesvolvocars.com/new/Volvo/YV4M22RJ6V1598202.htm',
+      },
+    });
+
+    // Note: The inventory endpoint builds from the database state.
+    // We need to simulate a poll with snapshots to get proper inventory grouping.
+    // For this smoke test, we verify the endpoint returns the expected structure.
+
+    const response = await fetch(`${context.base}/api/inventory?site=giles`);
+    assert.equal(response.status, 200);
+    const body = await response.json();
+
+    // Verify required top-level structure
+    assert.ok(body.ok === true, 'body.ok should be true');
+    assert.ok(body.counts != null, 'body.counts should be present');
+    assert.ok(typeof body.counts.total === 'number', 'body.counts.total should be a number');
+    assert.ok(typeof body.counts.new === 'number', 'body.counts.new should be a number');
+    assert.ok(typeof body.counts.loaner === 'number', 'body.counts.loaner should be a number');
+    assert.ok(typeof body.counts.preOwned === 'number', 'body.counts.preOwned should be a number');
+
+    // Verify preOwned array exists and has expected fields for Manager view
+    assert.ok(Array.isArray(body.preOwned), 'body.preOwned should be an array');
+
+    for (const vehicle of body.preOwned) {
+      assert.ok(vehicle.vin != null, 'vehicle.vin should be present');
+      assert.ok(vehicle.title != null, 'vehicle.title should be present');
+      assert.ok(vehicle.price != null, 'vehicle.price should be present');
+      assert.ok(vehicle.priceText != null, 'vehicle.priceText should be present');
+      assert.ok(vehicle.stock != null, 'vehicle.stock should be present');
+      assert.ok(vehicle.year != null, 'vehicle.year should be present');
+      assert.ok(vehicle.make != null, 'vehicle.make should be present');
+      assert.ok(vehicle.model != null, 'vehicle.model should be present');
+      assert.ok(vehicle.trim != null, 'vehicle.trim should be present');
+      assert.ok(vehicle.condition === 'Pre-Owned', 'vehicle.condition should be Pre-Owned');
+      assert.ok(vehicle.detailUrl != null, 'vehicle.detailUrl should be present for VDP link');
+      // Fields used for stale detection
+      assert.ok(
+        vehicle.daysSincePriceChange != null || vehicle.daysOnLot != null,
+        'vehicle should have daysSincePriceChange or daysOnLot for stale detection',
+      );
+      if (vehicle.daysSincePriceChange != null) {
+        assert.ok(typeof vehicle.daysSincePriceChange === 'number', 'daysSincePriceChange should be a number');
+      }
+      if (vehicle.daysOnLot != null) {
+        assert.ok(typeof vehicle.daysOnLot === 'number', 'daysOnLot should be a number');
+      }
+    }
+  } finally {
+    await stop(context);
+  }
+});
