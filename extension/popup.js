@@ -156,13 +156,13 @@ function renderPullState(pullState) {
   if (!btn || !banner) return;
   if (!pullState) {
     btn.disabled = false;
-    btn.textContent = 'Pull Giles + Bergeron';
+    btn.textContent = 'Pull all stores';
     if (tabBtn) tabBtn.disabled = false;
     banner.hidden = true;
     return;
   }
   btn.disabled = Boolean(pullState.running);
-  btn.textContent = pullState.running ? 'Pulling…' : 'Pull Giles + Bergeron';
+  btn.textContent = pullState.running ? 'Pulling…' : 'Pull all stores';
   if (tabBtn) tabBtn.disabled = Boolean(pullState.running);
   const text = pullState.running
     ? pullState.step || 'Pulling stores…'
@@ -173,7 +173,7 @@ function renderPullState(pullState) {
 }
 
 $('pullAllBtn').addEventListener('click', () => {
-  renderPullState({ running: true, step: 'Starting Giles + Bergeron…' });
+  renderPullState({ running: true, step: 'Starting all-store pull…' });
   chrome.runtime.sendMessage({ type: 'pull-all-stores' }, () => {
     void load();
   });

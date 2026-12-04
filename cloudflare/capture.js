@@ -63,14 +63,26 @@ export function parseCaptureBody(raw, { contentType = '', fallbackUrl = '' } = {
 // A store may be captured as several pages: one per model on Baton Rouge, or a set of paginated
 // Dealer.com pages that all advertise the same store total. "Results: N Vehicles" pages are
 // distinct listings, so their counts add up; any other declared total is one store-wide number.
+function normalizePageUrl(url) {
+  try {
+    const u = new URL(url);
+    u.searchParams.delete('page');
+    return u.origin + u.pathname;
+  } catch {
+    return url;
+  }
+}
+
 export function combinePageTotals(pageReports) {
   const labelTotals = new Map();
   let storeWide = null;
   for (const page of pageReports || []) {
     const info = page.pageInfo;
     if (!info || info.totalCount == null || info.totalCountTrusted === false) continue;
-    if (info.totalCountSource === 'results-label') labelTotals.set(page.url, info.totalCount);
-    else storeWide = Math.max(storeWide ?? 0, info.totalCount);
+    if (info.totalCountSource === 'results-label') {
+      const key = normalizePageUrl(page.url);
+      labelTotals.set(key, info.totalCount);
+    } else storeWide = Math.max(storeWide ?? 0, info.totalCount);
   }
   const pageTotals = labelTotals.size
     ? [...labelTotals.values()].reduce((a, b) => a + b, 0)

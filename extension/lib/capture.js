@@ -95,15 +95,21 @@ function waitForTabComplete(tabId, timeoutMs = 20000) {
 async function navigateAndReadTab(tabId, url) {
   await chrome.tabs.update(tabId, { url });
   await waitForTabComplete(tabId);
+  const isOverview = /\/inventory\/new\/?$/i.test(url);
   const [{ result }] = await chrome.scripting.executeScript({
     target: { tabId },
-    func: async () => {
+    func: async (isOverview) => {
       const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
       const deadline = Date.now() + 6000;
       while (Date.now() < deadline) {
-        const hasCards = document.querySelector('div[data-itemid][data-vin]');
-        const hasLinks = document.querySelector('a[href*="/inventory/new/volvo/"]');
-        if (hasCards || hasLinks) break;
+        if (isOverview) {
+          const hasLinks = document.querySelector('a[href*="/inventory/new/volvo/"]');
+          if (hasLinks) break;
+        } else {
+          const hasCards = document.querySelector('div[data-itemid]');
+          const hasEmpty = document.querySelector('.no-results, .empty-results, [data-empty]');
+          if (hasCards || hasEmpty) break;
+        }
         await sleep(300);
       }
       await sleep(400);
@@ -120,15 +126,34 @@ async function navigateAndReadTab(tabId, url) {
           // ignore
         }
       }
-      const html = document.documentElement.outerHTML;
-      const countMatch = /Results:\s*(\d+)\s*Vehicles?/i.exec(html);
+      const labelEl = document.querySelector('.vehicle_results_label');
+      const labelText = labelEl ? labelEl.textContent.trim() : '';
+      const cardCount = document.querySelectorAll('div[data-itemid]').length;
+      const countMatch = /Results:\s*(\d+)\s*Vehicles?/i.exec(labelText);
+      const resultsCount = countMatch ? Number(countMatch[1]) : 0;
+
+      const srpContainers = [...document.querySelectorAll('.srp-vehicles-container')];
+      const cards = srpContainers.length ? srpContainers : [...document.querySelectorAll('div[data-itemid]')];
+      const blocks = [
+        ...document.querySelectorAll('.vehicle_results_block'),
+        ...cards,
+        ...document.querySelectorAll('script[type="application/ld+json"]'),
+      ];
+      const html = blocks.length
+        ? blocks.map((el) => el.outerHTML).join('\n')
+        : document.documentElement.outerHTML;
+
       return {
         url: window.location.href,
         html,
         modelUrls,
-        resultsCount: countMatch ? Number(countMatch[1]) : 0,
+        resultsCount,
+        labelText,
+        cardCount,
+        isOverview,
       };
     },
+    args: [isOverview],
   });
   return result;
 }
@@ -166,8 +191,11 @@ export async function captureBatonRouge(apiBase, onProgress = () => {}) {
       const page1 = await navigateAndReadTab(tab.id, baseUrl);
       pages.push({ url: page1.url, html: page1.html });
 
+      const cardsPerPage = page1.cardCount || 10;
       const totalPages =
-        page1.resultsCount > 10 ? Math.min(8, Math.ceil(page1.resultsCount / 10)) : 1;
+        page1.resultsCount > cardsPerPage
+          ? Math.min(8, Math.ceil(page1.resultsCount / cardsPerPage))
+          : 1;
       for (let p = 2; p <= totalPages; p += 1) {
         const nextUrl = new URL(baseUrl);
         nextUrl.searchParams.set('page', String(p));

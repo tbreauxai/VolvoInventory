@@ -7,6 +7,7 @@ import { DatabaseSync } from 'node:sqlite';
 
 import { collectInventory } from '../src/inventory.js';
 import { WatcherDb } from '../src/db.js';
+import { combinePageTotals } from '../cloudflare/capture.js';
 import { NEW_SOURCE_IDS, buildInventory } from '../cloudflare/lib.js';
 import { onRequest as inventoryRoute } from '../functions/api/inventory.js';
 import { onRequest as inventoryCsvRoute } from '../functions/api/inventory.csv.js';
@@ -185,16 +186,37 @@ function createFixture() {
     .prepare('INSERT INTO meta (key, value) VALUES (?, ?)')
     .run('snapshot_count:giles', String(snapshots));
 
-  return {
+  const watcherDb = new WatcherDbAccess(dbPath, config);
+  const fixture = {
     env: { DB: new D1Shim(sqlite) },
     sqlite,
-    watcherDb: new WatcherDbAccess(dbPath, config),
+    watcherDb,
     config,
     cleanup() {
+      // Close both database connections before attempting directory removal
       sqlite.close();
-      fs.rmSync(dir, { recursive: true, force: true });
+      watcherDb.db?.close();
+      // On Windows, files may remain locked briefly after close(); retry with backoff
+      let attempts = 0;
+      const maxAttempts = 10;
+      while (attempts < maxAttempts) {
+        try {
+          fs.rmSync(dir, { recursive: true, force: true });
+          return;
+        } catch (err) {
+          if (err.code === 'EPERM' || err.code === 'EBUSY') {
+            attempts++;
+            if (attempts >= maxAttempts) throw err;
+            // Small delay before retry
+            Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
+          } else {
+            throw err;
+          }
+        }
+      }
     },
   };
+  return fixture;
 }
 
 // Reopens the same file for the Node-side comparison.
@@ -993,4 +1015,37 @@ test('a model page capture reads the cards, and only a store-wide total can repo
   } finally {
     fixture.cleanup();
   }
+});
+
+test('combinePageTotals does not double-count paginated pages of the same model', () => {
+  const page1 = {
+    url: 'https://www.volvocarsbatonrouge.com/inventory/new/volvo/xc60?page=1',
+    pageInfo: { totalCount: 40, totalCountSource: 'results-label', totalCountTrusted: true },
+  };
+  const page2 = {
+    url: 'https://www.volvocarsbatonrouge.com/inventory/new/volvo/xc60?page=2',
+    pageInfo: { totalCount: 40, totalCountSource: 'results-label', totalCountTrusted: true },
+  };
+  const page3 = {
+    url: 'https://www.volvocarsbatonrouge.com/inventory/new/volvo/xc90?page=1',
+    pageInfo: { totalCount: 20, totalCountSource: 'results-label', totalCountTrusted: true },
+  };
+
+  const totals = combinePageTotals([page1, page2, page3]);
+  assert.equal(totals.pageTotals, 60, 'page=1 and page=2 of XC60 count once each: 40 + 20');
+  assert.equal(totals.storeWide, null);
+});
+
+test('combinePageTotals still sums distinct model pages', () => {
+  const xc60 = {
+    url: 'https://www.volvocarsbatonrouge.com/inventory/new/volvo/xc60',
+    pageInfo: { totalCount: 40, totalCountSource: 'results-label', totalCountTrusted: true },
+  };
+  const xc90 = {
+    url: 'https://www.volvocarsbatonrouge.com/inventory/new/volvo/xc90',
+    pageInfo: { totalCount: 20, totalCountSource: 'results-label', totalCountTrusted: true },
+  };
+
+  const totals = combinePageTotals([xc60, xc90]);
+  assert.equal(totals.pageTotals, 60, 'distinct models sum: 40 + 20');
 });

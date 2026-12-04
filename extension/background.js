@@ -1,5 +1,5 @@
 import { getChanges, getSummary } from './lib/api.js';
-import { captureBergeron, captureCurrentTab, triggerGilesSweep } from './lib/capture.js';
+import { captureBergeron, captureBatonRouge, captureCurrentTab, triggerGilesSweep } from './lib/capture.js';
 import { getLocal, getSettings, setLocal } from './lib/settings.js';
 import { formatMoney, typeLabel } from './lib/format.js';
 
@@ -270,6 +270,13 @@ async function pullAllStores() {
       summary.push(`Bergeron: ${berg.total ?? 0} VINs`);
     } catch (e) {
       errors.push(`Bergeron: ${e.message}`);
+    }
+
+    try {
+      const br = await captureBatonRouge(apiBase, setStep);
+      summary.push(`Baton Rouge: ${br.total ?? 0} VINs`);
+    } catch (e) {
+      errors.push(`Baton Rouge: ${e.message}`);
     }
 
     await setLocal('pullAllState', {
