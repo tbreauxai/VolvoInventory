@@ -74,88 +74,102 @@ export async function captureBergeron(apiBase, onProgress = () => {}) {
   return body;
 }
 
-function waitForTabComplete(tabId, timeoutMs = 20000) {
+function waitForTabComplete(tabId, expectedHost, timeoutMs = 20000) {
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
       chrome.tabs.onUpdated.removeListener(listener);
       reject(new Error('Timed out loading competitor page'));
     }, timeoutMs);
 
-    function listener(updatedId, info) {
-      if (updatedId === tabId && info.status === 'complete') {
-        clearTimeout(timer);
-        chrome.tabs.onUpdated.removeListener(listener);
-        resolve();
-      }
+    function listener(updatedId, info, tab) {
+      if (updatedId !== tabId || info.status !== 'complete') return;
+      if (expectedHost && (!tab?.url || !tab.url.includes(expectedHost))) return;
+      clearTimeout(timer);
+      chrome.tabs.onUpdated.removeListener(listener);
+      resolve();
     }
     chrome.tabs.onUpdated.addListener(listener);
   });
 }
 
 async function navigateAndReadTab(tabId, url) {
-  const done = waitForTabComplete(tabId);
+  const expectedHost = new URL(url).hostname;
+  const done = waitForTabComplete(tabId, expectedHost);
   await chrome.tabs.update(tabId, { url });
   await done;
   const isOverview = /\/inventory\/new\/?$/i.test(url);
-  const [{ result }] = await chrome.scripting.executeScript({
-    target: { tabId },
-    func: async (isOverview) => {
-      const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-      const deadline = Date.now() + 6000;
-      while (Date.now() < deadline) {
-        if (isOverview) {
-          const hasLinks = document.querySelector('a[href*="/inventory/new/volvo/"]');
-          if (hasLinks) break;
-        } else {
-          const hasCards = document.querySelector('div[data-itemid]');
-          const hasEmpty = document.querySelector('.no-results, .empty-results, [data-empty]');
-          if (hasCards || hasEmpty) break;
-        }
-        await sleep(300);
-      }
-      await sleep(400);
-      const modelUrls = [];
-      for (const a of document.querySelectorAll('a[href*="/inventory/new/volvo/"]')) {
-        try {
-          const u = new URL(a.getAttribute('href'), window.location.origin);
-          if (/^\/inventory\/new\/volvo\/[a-z0-9-]+$/i.test(u.pathname)) {
-            u.search = '?paymenttype=cash&instock=true&intransit=true&inproduction=true';
-            u.hash = '';
-            if (!modelUrls.includes(u.toString())) modelUrls.push(u.toString());
+
+  const runRead = async () => {
+    const [{ result } = {}] = await chrome.scripting.executeScript({
+      target: { tabId },
+      func: async (isOverview) => {
+        const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+        const deadline = Date.now() + 6000;
+        while (Date.now() < deadline) {
+          if (isOverview) {
+            const hasLinks = document.querySelector('a[href*="/inventory/new/volvo/"]');
+            if (hasLinks) break;
+          } else {
+            const hasCards = document.querySelector('div[data-itemid]');
+            const hasEmpty = document.querySelector('.no-results, .empty-results, [data-empty]');
+            if (hasCards || hasEmpty) break;
           }
-        } catch {
-          // ignore
+          await sleep(300);
         }
-      }
-      const labelEl = document.querySelector('.vehicle_results_label');
-      const labelText = labelEl ? labelEl.textContent.trim() : '';
-      const cardCount = document.querySelectorAll('div[data-itemid]').length;
-      const countMatch = /Results:\s*(\d+)\s*Vehicles?/i.exec(labelText);
-      const resultsCount = countMatch ? Number(countMatch[1]) : 0;
+        await sleep(400);
+        const modelUrls = [];
+        for (const a of document.querySelectorAll('a[href*="/inventory/new/volvo/"]')) {
+          try {
+            const u = new URL(a.getAttribute('href'), window.location.origin);
+            if (/^\/inventory\/new\/volvo\/[a-z0-9-]+$/i.test(u.pathname)) {
+              u.search = '?paymenttype=cash&instock=true&intransit=true&inproduction=true';
+              u.hash = '';
+              if (!modelUrls.includes(u.toString())) modelUrls.push(u.toString());
+            }
+          } catch {
+            // ignore
+          }
+        }
+        const labelEl = document.querySelector('.vehicle_results_label');
+        const labelText = labelEl ? labelEl.textContent.trim() : '';
+        const cardCount = document.querySelectorAll('div[data-itemid]').length;
+        const countMatch = /Results:\s*(\d+)\s*Vehicles?/i.exec(labelText);
+        const resultsCount = countMatch ? Number(countMatch[1]) : 0;
 
-      const srpContainers = [...document.querySelectorAll('.srp-vehicles-container')];
-      const cards = srpContainers.length ? srpContainers : [...document.querySelectorAll('div[data-itemid]')];
-      const blocks = [
-        ...document.querySelectorAll('.vehicle_results_block'),
-        ...cards,
-        ...document.querySelectorAll('script[type="application/ld+json"]'),
-      ];
-      const html = blocks.length
-        ? blocks.map((el) => el.outerHTML).join('\n')
-        : document.documentElement.outerHTML;
+        const srpContainers = [...document.querySelectorAll('.srp-vehicles-container')];
+        const cards = srpContainers.length ? srpContainers : [...document.querySelectorAll('div[data-itemid]')];
+        const blocks = [
+          ...document.querySelectorAll('.vehicle_results_block'),
+          ...cards,
+          ...document.querySelectorAll('script[type="application/ld+json"]'),
+        ];
+        const html = blocks.length
+          ? blocks.map((el) => el.outerHTML).join('\n')
+          : document.documentElement.outerHTML;
 
-      return {
-        url: window.location.href,
-        html,
-        modelUrls,
-        resultsCount,
-        labelText,
-        cardCount,
-        isOverview,
-      };
-    },
-    args: [isOverview],
-  });
+        return {
+          url: window.location.href,
+          html,
+          modelUrls,
+          resultsCount,
+          labelText,
+          cardCount,
+          isOverview,
+        };
+      },
+      args: [isOverview],
+    });
+    return result;
+  };
+
+  let result = await runRead();
+  if (!result) {
+    await SLEEP(800);
+    result = await runRead();
+  }
+  if (!result) {
+    throw new Error(`Could not read Baton Rouge page (${url}) — tab returned no result`);
+  }
   return result;
 }
 
