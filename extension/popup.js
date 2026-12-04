@@ -151,16 +151,19 @@ async function dismissEvent(id) {
 
 function renderPullState(pullState) {
   const btn = $('pullAllBtn');
+  const tabBtn = $('captureTabBtn');
   const banner = $('pullBanner');
   if (!btn || !banner) return;
   if (!pullState) {
     btn.disabled = false;
-    btn.textContent = 'Pull all stores';
+    btn.textContent = 'Pull Giles + Bergeron';
+    if (tabBtn) tabBtn.disabled = false;
     banner.hidden = true;
     return;
   }
   btn.disabled = Boolean(pullState.running);
-  btn.textContent = pullState.running ? 'Pulling…' : 'Pull all stores';
+  btn.textContent = pullState.running ? 'Pulling…' : 'Pull Giles + Bergeron';
+  if (tabBtn) tabBtn.disabled = Boolean(pullState.running);
   const text = pullState.running
     ? pullState.step || 'Pulling stores…'
     : [pullState.summary, pullState.error].filter(Boolean).join(' · ');
@@ -170,10 +173,39 @@ function renderPullState(pullState) {
 }
 
 $('pullAllBtn').addEventListener('click', () => {
-  renderPullState({ running: true, step: 'Starting all-store pull…' });
+  renderPullState({ running: true, step: 'Starting Giles + Bergeron…' });
   chrome.runtime.sendMessage({ type: 'pull-all-stores' }, () => {
     void load();
   });
+});
+
+$('captureTabBtn').addEventListener('click', () => {
+  renderPullState({ running: true, step: 'Capturing current tab…' });
+  chrome.runtime.sendMessage({ type: 'capture-current-tab' }, () => {
+    void load();
+  });
+});
+
+$('saveHtmlBtn').addEventListener('click', async () => {
+  try {
+    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    if (!tab?.id || !tab.url) throw new Error('No active tab');
+    const [{ result }] = await chrome.scripting.executeScript({
+      target: { tabId: tab.id },
+      func: () => ({ url: window.location.href, html: document.documentElement.outerHTML }),
+    });
+    const host = new URL(result.url).hostname.replace(/^www\./, '');
+    const blob = new Blob([JSON.stringify({ pages: [result] }, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${host}-capture.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+    renderPullState({ running: false, summary: `Saved ${host}-capture.json (${result.html.length} bytes)` });
+  } catch (e) {
+    renderPullState({ running: false, error: e.message });
+  }
 });
 
 chrome.storage.onChanged.addListener((changes, area) => {

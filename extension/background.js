@@ -1,5 +1,5 @@
 import { getChanges, getSummary } from './lib/api.js';
-import { captureBatonRouge, captureBergeron, triggerGilesSweep } from './lib/capture.js';
+import { captureBergeron, captureCurrentTab, triggerGilesSweep } from './lib/capture.js';
 import { getLocal, getSettings, setLocal } from './lib/settings.js';
 import { formatMoney, typeLabel } from './lib/format.js';
 
@@ -272,13 +272,6 @@ async function pullAllStores() {
       errors.push(`Bergeron: ${e.message}`);
     }
 
-    try {
-      const br = await captureBatonRouge(apiBase, setStep);
-      summary.push(`Baton Rouge: ${br.total ?? 0} VINs`);
-    } catch (e) {
-      errors.push(`Baton Rouge: ${e.message}`);
-    }
-
     await setLocal('pullAllState', {
       running: false,
       step: null,
@@ -293,9 +286,42 @@ async function pullAllStores() {
   }
 }
 
+async function captureActiveTab() {
+  const settings = await getSettings();
+  const apiBase = /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/i.test(settings.serverUrl)
+    ? CLOUD_FALLBACK
+    : settings.serverUrl;
+  const setStep = (step) => setLocal('pullAllState', { running: true, step, error: null, summary: null });
+  try {
+    const res = await captureCurrentTab(apiBase, setStep);
+    await setLocal('pullAllState', {
+      running: false,
+      step: null,
+      summary: `${res.siteId}: captured ${res.total ?? 0} VINs`,
+      error: null,
+      finishedAt: new Date().toISOString(),
+    });
+    await refresh();
+    return { ok: true, ...res };
+  } catch (e) {
+    await setLocal('pullAllState', {
+      running: false,
+      step: null,
+      summary: null,
+      error: e.message,
+      finishedAt: new Date().toISOString(),
+    });
+    return { ok: false, error: e.message };
+  }
+}
+
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message?.type === 'pull-all-stores') {
     pullAllStores().then(sendResponse);
+    return true;
+  }
+  if (message?.type === 'capture-current-tab') {
+    captureActiveTab().then(sendResponse);
     return true;
   }
   if (message?.type === 'refresh') {

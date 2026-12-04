@@ -196,6 +196,39 @@ export async function captureBatonRouge(apiBase, onProgress = () => {}) {
   }
 }
 
+export async function captureCurrentTab(apiBase, onProgress = () => {}) {
+  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  if (!tab?.id || !tab.url) throw new Error('No active tab found');
+
+  const host = new URL(tab.url).hostname.toLowerCase();
+  const siteId = host.includes('volvocarsbatonrouge.com')
+    ? 'baton-rouge'
+    : host.includes('bergeronvolvocars.com')
+      ? 'bergeron'
+      : null;
+  if (!siteId) {
+    throw new Error('Open a Baton Rouge or Bergeron inventory page first');
+  }
+
+  onProgress(`Reading ${host}…`);
+  const [{ result }] = await chrome.scripting.executeScript({
+    target: { tabId: tab.id },
+    func: () => ({ url: window.location.href, html: document.documentElement.outerHTML }),
+  });
+
+  onProgress(`Uploading ${siteId}…`);
+  const post = await fetch(`${apiBase}/api/capture?site=${siteId}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ pages: [result] }),
+  });
+  const body = await post.json().catch(() => ({}));
+  if (!post.ok) {
+    throw new Error(body.error || `Capture failed (HTTP ${post.status})`);
+  }
+  return { siteId, ...body };
+}
+
 export async function triggerGilesSweep(apiBase, onProgress = () => {}) {
   onProgress('Giles: starting sweep…');
   const res = await fetch(`${apiBase}/api/sweep?site=giles`, { method: 'POST' });
