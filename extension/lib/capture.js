@@ -92,53 +92,48 @@ function waitForTabComplete(tabId, timeoutMs = 20000) {
   });
 }
 
-// Executed inside the live Baton Rouge browser tab so Akamai cookies and TLS session apply.
-async function collectBatonRougeInPage() {
-  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-  const pages = [{ url: window.location.href, html: document.documentElement.outerHTML }];
-  const seenUrls = new Set([window.location.href]);
-
-  const modelUrls = new Set();
-  for (const a of document.querySelectorAll('a[href*="/inventory/new/volvo/"]')) {
-    try {
-      const u = new URL(a.getAttribute('href'), window.location.origin);
-      u.search = '';
-      u.hash = '';
-      if (/^\/inventory\/new\/volvo\/[a-z0-9-]+$/i.test(u.pathname)) {
-        modelUrls.add(u.toString());
+async function navigateAndReadTab(tabId, url) {
+  await chrome.tabs.update(tabId, { url });
+  await waitForTabComplete(tabId);
+  const [{ result }] = await chrome.scripting.executeScript({
+    target: { tabId },
+    func: async () => {
+      const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+      const deadline = Date.now() + 6000;
+      while (Date.now() < deadline) {
+        const hasCards = document.querySelector('div[data-itemid][data-vin]');
+        const hasLinks = document.querySelector('a[href*="/inventory/new/volvo/"]');
+        if (hasCards || hasLinks) break;
+        await sleep(300);
       }
-    } catch {
-      // ignore malformed href
-    }
-  }
-
-  for (const baseModelUrl of modelUrls) {
-    if (seenUrls.has(baseModelUrl)) continue;
-    seenUrls.add(baseModelUrl);
-    await sleep(350);
-
-    const res = await fetch(baseModelUrl, { credentials: 'include' });
-    if (!res.ok) continue;
-    const html = await res.text();
-    pages.push({ url: baseModelUrl, html });
-
-    // Team Velocity renders 10 vehicles per page; if Results: N Vehicles > 10, fetch page=2..K.
-    const countMatch = /Results:\s*(\d+)\s*Vehicles?/i.exec(html);
-    const total = countMatch ? Number(countMatch[1]) : 0;
-    const totalPages = total > 10 ? Math.min(8, Math.ceil(total / 10)) : 1;
-    for (let p = 2; p <= totalPages; p += 1) {
-      const pageUrl = `${baseModelUrl}?page=${p}`;
-      if (seenUrls.has(pageUrl)) continue;
-      seenUrls.add(pageUrl);
-      await sleep(350);
-      const r2 = await fetch(pageUrl, { credentials: 'include' });
-      if (!r2.ok) break;
-      pages.push({ url: pageUrl, html: await r2.text() });
-    }
-  }
-
-  return pages;
+      await sleep(400);
+      const modelUrls = [];
+      for (const a of document.querySelectorAll('a[href*="/inventory/new/volvo/"]')) {
+        try {
+          const u = new URL(a.getAttribute('href'), window.location.origin);
+          if (/^\/inventory\/new\/volvo\/[a-z0-9-]+$/i.test(u.pathname)) {
+            u.search = '?paymenttype=cash&instock=true&intransit=true&inproduction=true';
+            u.hash = '';
+            if (!modelUrls.includes(u.toString())) modelUrls.push(u.toString());
+          }
+        } catch {
+          // ignore
+        }
+      }
+      const html = document.documentElement.outerHTML;
+      const countMatch = /Results:\s*(\d+)\s*Vehicles?/i.exec(html);
+      return {
+        url: window.location.href,
+        html,
+        modelUrls,
+        resultsCount: countMatch ? Number(countMatch[1]) : 0,
+      };
+    },
+  });
+  return result;
 }
+
+const FALLBACK_BR_MODELS = ['xc90', 'xc60', 'xc40', 'ex90', 'ex30', 's60', 's90', 'v60', 'c40'];
 
 export async function captureBatonRouge(apiBase, onProgress = () => {}) {
   onProgress('Baton Rouge: opening background tab…');
@@ -148,17 +143,41 @@ export async function captureBatonRouge(apiBase, onProgress = () => {}) {
   });
 
   try {
-    await waitForTabComplete(tab.id);
-    await SLEEP(1500);
-    onProgress('Baton Rouge: collecting model pages…');
+    const overview = await navigateAndReadTab(
+      tab.id,
+      'https://www.volvocarsbatonrouge.com/inventory/new',
+    );
+    const pages = [{ url: overview.url, html: overview.html }];
 
-    const [{ result: pages }] = await chrome.scripting.executeScript({
-      target: { tabId: tab.id },
-      func: collectBatonRougeInPage,
-    });
+    const modelUrls = overview.modelUrls?.length
+      ? overview.modelUrls
+      : FALLBACK_BR_MODELS.map(
+          (slug) =>
+            `https://www.volvocarsbatonrouge.com/inventory/new/volvo/${slug}?paymenttype=cash&instock=true&intransit=true&inproduction=true`,
+        );
 
-    if (!Array.isArray(pages) || !pages.length) {
-      throw new Error('Baton Rouge returned no pages');
+    const visited = new Set([overview.url]);
+    for (let i = 0; i < modelUrls.length; i += 1) {
+      const baseUrl = modelUrls[i];
+      if (visited.has(baseUrl)) continue;
+      visited.add(baseUrl);
+      onProgress(`Baton Rouge: model ${i + 1}/${modelUrls.length}…`);
+
+      const page1 = await navigateAndReadTab(tab.id, baseUrl);
+      pages.push({ url: page1.url, html: page1.html });
+
+      const totalPages =
+        page1.resultsCount > 10 ? Math.min(8, Math.ceil(page1.resultsCount / 10)) : 1;
+      for (let p = 2; p <= totalPages; p += 1) {
+        const nextUrl = new URL(baseUrl);
+        nextUrl.searchParams.set('page', String(p));
+        const nextStr = nextUrl.toString();
+        if (visited.has(nextStr)) continue;
+        visited.add(nextStr);
+        onProgress(`Baton Rouge: model ${i + 1}/${modelUrls.length} (p.${p})…`);
+        const nextPage = await navigateAndReadTab(tab.id, nextStr);
+        pages.push({ url: nextPage.url, html: nextPage.html });
+      }
     }
 
     onProgress(`Baton Rouge: uploading ${pages.length} page(s)…`);

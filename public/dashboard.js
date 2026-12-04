@@ -651,11 +651,26 @@ function renderInventory() {
   renderSearch();
 }
 
+function hasExtensionBridge() {
+  return document.documentElement.dataset.volvoExtension === '1';
+}
+
 function renderPull() {
   const button = $('pullBtn');
   if (!button) return;
   const site = currentSite();
   if (site && site.method !== 'crawl') {
+    if (hasExtensionBridge()) {
+      button.disabled = pull.running;
+      button.textContent = pull.running ? 'Pulling all stores…' : 'Pull all stores';
+      const captureHint = $('pullHint');
+      if (captureHint) {
+        captureHint.textContent =
+          pull.message ||
+          'Runs Giles, Bergeron, and Baton Rouge in the background via your browser extension.';
+      }
+      return;
+    }
     button.disabled = true;
     button.textContent = 'Browser capture';
     const captureHint = $('pullHint');
@@ -716,6 +731,14 @@ function watchSweep() {
 
 async function startPull() {
   if (pull.running) return;
+  const site = currentSite();
+  if (site && site.method !== 'crawl' && hasExtensionBridge()) {
+    pull.running = true;
+    pull.message = 'Starting all-store pull via extension…';
+    renderPull();
+    window.postMessage({ type: 'VOLVO_PULL_ALL' }, '*');
+    return;
+  }
   pull.running = true;
   pull.message = 'Starting a sweep…';
   renderPull();
@@ -953,6 +976,21 @@ $('searchClearBtn').addEventListener('click', () => {
 
 document.addEventListener('visibilitychange', () => {
   if (!document.hidden) load({ quiet: true });
+});
+
+window.addEventListener('message', (event) => {
+  if (event.source !== window || !event.data) return;
+  if (event.data.type === 'VOLVO_EXTENSION_READY') {
+    renderPull();
+  } else if (event.data.type === 'VOLVO_PULL_STATE' && event.data.state) {
+    const s = event.data.state;
+    pull.running = Boolean(s.running);
+    pull.message = s.running
+      ? s.step || 'Pulling all stores…'
+      : [s.summary, s.error].filter(Boolean).join(' · ');
+    renderPull();
+    if (!s.running) void load({ quiet: true });
+  }
 });
 
 if ('serviceWorker' in navigator) {

@@ -16,6 +16,17 @@
     "service_worker": "background.js",
     "type": "module"
   },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://volvoinventory.pages.dev/*",
+        "http://127.0.0.1/*",
+        "http://localhost/*"
+      ],
+      "js": ["content-bridge.js"],
+      "run_at": "document_idle"
+    }
+  ],
   "action": {
     "default_title": "Giles Inventory Watcher",
     "default_popup": "popup.html",
