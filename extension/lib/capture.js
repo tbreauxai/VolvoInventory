@@ -93,8 +93,9 @@ function waitForTabComplete(tabId, timeoutMs = 20000) {
 }
 
 async function navigateAndReadTab(tabId, url) {
+  const done = waitForTabComplete(tabId);
   await chrome.tabs.update(tabId, { url });
-  await waitForTabComplete(tabId);
+  await done;
   const isOverview = /\/inventory\/new\/?$/i.test(url);
   const [{ result }] = await chrome.scripting.executeScript({
     target: { tabId },
@@ -162,10 +163,7 @@ const FALLBACK_BR_MODELS = ['xc90', 'xc60', 'xc40', 'ex90', 'ex30', 's60', 's90'
 
 export async function captureBatonRouge(apiBase, onProgress = () => {}) {
   onProgress('Baton Rouge: opening background tab…');
-  const tab = await chrome.tabs.create({
-    url: 'https://www.volvocarsbatonrouge.com/inventory/new',
-    active: false,
-  });
+  const tab = await chrome.tabs.create({ active: false });
 
   try {
     const overview = await navigateAndReadTab(

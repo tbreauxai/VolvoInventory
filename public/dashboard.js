@@ -659,18 +659,18 @@ function renderPull() {
   const button = $('pullBtn');
   if (!button) return;
   const site = currentSite();
-  if (site && site.method !== 'crawl') {
-    if (hasExtensionBridge()) {
-      button.disabled = pull.running;
-      button.textContent = pull.running ? 'Pulling all stores…' : 'Pull all stores';
-      const captureHint = $('pullHint');
-      if (captureHint) {
-        captureHint.textContent =
-          pull.message ||
-          'Runs Giles, Bergeron, and Baton Rouge in the background via your browser extension.';
-      }
-      return;
+  if (hasExtensionBridge()) {
+    button.disabled = pull.running;
+    button.textContent = pull.running ? 'Pulling all stores…' : 'Pull all stores';
+    const captureHint = $('pullHint');
+    if (captureHint) {
+      captureHint.textContent =
+        pull.message ||
+        'Runs Giles, Bergeron, and Baton Rouge in the background via your browser extension.';
     }
+    return;
+  }
+  if (site && site.method !== 'crawl') {
     button.disabled = true;
     button.textContent = 'Browser capture';
     const captureHint = $('pullHint');
@@ -731,8 +731,7 @@ function watchSweep() {
 
 async function startPull() {
   if (pull.running) return;
-  const site = currentSite();
-  if (site && site.method !== 'crawl' && hasExtensionBridge()) {
+  if (hasExtensionBridge()) {
     pull.running = true;
     pull.message = 'Starting all-store pull via extension…';
     renderPull();
