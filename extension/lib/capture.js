@@ -153,6 +153,9 @@ async function navigateAndReadTab(tabId, url) {
           ...cards,
           ...document.querySelectorAll('script[type="application/ld+json"]'),
         ];
+        const bodyText = document.body?.innerText || '';
+        const blocked =
+          /Access Denied/i.test(document.title) || /errors\.edgesuite\.net/i.test(bodyText);
         const html = blocks.length
           ? blocks.map((el) => el.outerHTML).join('\n')
           : document.documentElement.outerHTML;
@@ -160,6 +163,7 @@ async function navigateAndReadTab(tabId, url) {
         return {
           url: window.location.href,
           html,
+          blocked,
           modelUrls,
           resultsCount,
           storeTotal,
@@ -180,6 +184,9 @@ async function navigateAndReadTab(tabId, url) {
   }
   if (!result) {
     throw new Error(`Could not read Baton Rouge page (${url}) — tab returned no result`);
+  }
+  if (result.blocked) {
+    throw new Error('Baton Rouge blocked by Akamai (Access Denied) — wait a few minutes before retrying');
   }
   return result;
 }
@@ -241,6 +248,7 @@ export async function captureBatonRouge(apiBase, onProgress = () => {}) {
       const baseUrl = modelUrls[i];
       if (visited.has(baseUrl)) continue;
       visited.add(baseUrl);
+      await SLEEP(1200);
       onProgress(`Baton Rouge: model ${i + 1}/${modelUrls.length}…`);
 
       const page1 = await navigateAndReadTab(tab.id, baseUrl);
@@ -258,6 +266,7 @@ export async function captureBatonRouge(apiBase, onProgress = () => {}) {
         const nextStr = nextUrl.toString();
         if (visited.has(nextStr)) continue;
         visited.add(nextStr);
+        await SLEEP(1200);
         onProgress(`Baton Rouge: model ${i + 1}/${modelUrls.length} (p.${p})…`);
         const nextPage = await navigateAndReadTab(tab.id, nextStr);
         if (nextPage.cardCount > 0) pages.push({ url: nextPage.url, html: nextPage.html });
