@@ -224,6 +224,10 @@ chrome.runtime.onInstalled.addListener((details) => {
 
 chrome.runtime.onStartup.addListener(() => {
   void (async () => {
+    const stale = await getLocal('pullAllState', null);
+    if (stale?.running) {
+      await setLocal('pullAllState', { ...stale, running: false, step: null, error: 'Interrupted by browser restart' });
+    }
     await ensureAlarm();
     await refresh();
   })();

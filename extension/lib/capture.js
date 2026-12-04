@@ -74,16 +74,21 @@ export async function captureBergeron(apiBase, onProgress = () => {}) {
   return body;
 }
 
-function waitForTabComplete(tabId, expectedHost, timeoutMs = 20000) {
+function waitForTabComplete(tabId, expectedUrl, timeoutMs = 20000) {
+  const target = new URL(expectedUrl);
   return new Promise((resolve, reject) => {
+    let sawLoading = false;
     const timer = setTimeout(() => {
       chrome.tabs.onUpdated.removeListener(listener);
-      reject(new Error('Timed out loading competitor page'));
+      reject(new Error(`Timed out loading ${target.pathname}`));
     }, timeoutMs);
 
     function listener(updatedId, info, tab) {
-      if (updatedId !== tabId || info.status !== 'complete') return;
-      if (expectedHost && (!tab?.url || !tab.url.includes(expectedHost))) return;
+      if (updatedId !== tabId) return;
+      if (info.status === 'loading') sawLoading = true;
+      if (info.status !== 'complete') return;
+      if (!tab?.url || !tab.url.includes(target.hostname)) return;
+      if (!sawLoading && !tab.url.includes(target.pathname)) return;
       clearTimeout(timer);
       chrome.tabs.onUpdated.removeListener(listener);
       resolve();
@@ -93,8 +98,7 @@ function waitForTabComplete(tabId, expectedHost, timeoutMs = 20000) {
 }
 
 async function navigateAndReadTab(tabId, url) {
-  const expectedHost = new URL(url).hostname;
-  const done = waitForTabComplete(tabId, expectedHost);
+  const done = waitForTabComplete(tabId, url);
   await chrome.tabs.update(tabId, { url });
   await done;
   const isOverview = /\/inventory\/new\/?$/i.test(url);
@@ -111,8 +115,10 @@ async function navigateAndReadTab(tabId, url) {
             if (hasLinks) break;
           } else {
             const hasCards = document.querySelector('div[data-itemid]');
+            const label = document.querySelector('.vehicle_results_label')?.textContent || '';
+            const isZero = /Results:\s*0\s*Vehicles?/i.test(label);
             const hasEmpty = document.querySelector('.no-results, .empty-results, [data-empty]');
-            if (hasCards || hasEmpty) break;
+            if (hasCards || isZero || hasEmpty) break;
           }
           await sleep(300);
         }
@@ -135,6 +141,10 @@ async function navigateAndReadTab(tabId, url) {
         const cardCount = document.querySelectorAll('div[data-itemid]').length;
         const countMatch = /Results:\s*(\d+)\s*Vehicles?/i.exec(labelText);
         const resultsCount = countMatch ? Number(countMatch[1]) : 0;
+        const totalMatch = /([\d,]+)\s+total\s+(?:[a-z-]+\s+){0,3}vehicles/i.exec(
+          document.body?.innerText || '',
+        );
+        const storeTotal = totalMatch ? Number(totalMatch[1].replace(/,/g, '')) : 0;
 
         const srpContainers = [...document.querySelectorAll('.srp-vehicles-container')];
         const cards = srpContainers.length ? srpContainers : [...document.querySelectorAll('div[data-itemid]')];
@@ -152,6 +162,7 @@ async function navigateAndReadTab(tabId, url) {
           html,
           modelUrls,
           resultsCount,
+          storeTotal,
           labelText,
           cardCount,
           isOverview,
@@ -222,7 +233,11 @@ export async function captureBatonRouge(apiBase, onProgress = () => {}) {
     }
 
     const visited = new Set([overview.url]);
+    const storeTotal = overview.storeTotal || 0;
+    let collectedResults = 0;
+
     for (let i = 0; i < modelUrls.length; i += 1) {
+      if (storeTotal > 0 && collectedResults >= storeTotal) break;
       const baseUrl = modelUrls[i];
       if (visited.has(baseUrl)) continue;
       visited.add(baseUrl);
@@ -230,6 +245,7 @@ export async function captureBatonRouge(apiBase, onProgress = () => {}) {
 
       const page1 = await navigateAndReadTab(tab.id, baseUrl);
       if (page1.cardCount > 0) pages.push({ url: page1.url, html: page1.html });
+      collectedResults += page1.resultsCount || page1.cardCount || 0;
 
       const cardsPerPage = Math.max(page1.cardCount || 0, 10);
       const totalPages =
