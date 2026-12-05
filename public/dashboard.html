@@ -74,11 +74,34 @@
         <div class="panel-head">
           <div>
             <h2 id="managerTitle">Manager View</h2>
-            <p class="muted">24-hour price changes and pre-owned vehicles needing price review (Giles home inventory).</p>
+            <p class="muted">Cross-store inventory &amp; discount benchmarks, plus 24-hour price changes and pre-owned review (Giles).</p>
           </div>
         </div>
 
         <div class="manager-sections">
+          <div class="manager-block">
+            <h3>Store Inventory Comparison (New + Loaners)</h3>
+            <div class="manager-compare-grid" id="managerStoreCompare"></div>
+          </div>
+
+          <div class="manager-block">
+            <div class="manager-block-head">
+              <h3>Biggest Discount by Year &amp; Model</h3>
+              <div class="manager-selectors" aria-label="Discount benchmark filters">
+                <div class="segmented-pills" id="managerYearPills" role="tablist" aria-label="Model year">
+                  <button class="seg-pill" type="button" role="tab" data-year="2026" aria-selected="false">2026</button>
+                  <button class="seg-pill" type="button" role="tab" data-year="2027" aria-selected="false">2027</button>
+                </div>
+                <div class="segmented-pills" id="managerModelPills" role="tablist" aria-label="Vehicle model">
+                  <button class="seg-pill" type="button" role="tab" data-model="XC40" aria-selected="false">XC40</button>
+                  <button class="seg-pill" type="button" role="tab" data-model="XC60" aria-selected="false">XC60</button>
+                  <button class="seg-pill" type="button" role="tab" data-model="XC90" aria-selected="true">XC90</button>
+                </div>
+              </div>
+            </div>
+            <div class="manager-compare-grid" id="managerDiscountCompare"></div>
+          </div>
+
           <div class="manager-block">
             <h3>Price Changes (Last 24 Hours)</h3>
             <div class="table-scroll">

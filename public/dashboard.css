@@ -334,15 +334,191 @@ button { font: inherit; }
 
 .manager-panel { display: grid; gap: 18px; }
 .manager-panel[hidden] { display: none; }
-.manager-sections { display: grid; gap: 18px; }
+.manager-sections { display: grid; gap: 22px; }
 .manager-block h3 {
   font-size: 15px;
-  margin: 0 0 8px;
+  margin: 0 0 10px;
   color: #33465c;
   text-transform: uppercase;
   letter-spacing: 0.06em;
 }
+.manager-block-head {
+  display: grid;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+.manager-block-head h3 { margin: 0; }
+.manager-selectors {
+  display: grid;
+  gap: 8px;
+  justify-items: start;
+}
+.segmented-pills {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 4px;
+  border-radius: 10px;
+  background: #f1f5f9;
+  border: 1px solid var(--line);
+}
+.seg-pill {
+  border: 0;
+  background: transparent;
+  color: #33465c;
+  font-size: 12.5px;
+  font-weight: 600;
+  padding: 5px 12px;
+  border-radius: 7px;
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+.seg-pill:hover { color: var(--ink); background: rgba(255, 255, 255, 0.65); }
+.seg-pill[aria-selected="true"] {
+  background: var(--navy);
+  color: #fff;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.14);
+}
+.seg-pill:focus-visible { outline: 2px solid var(--blue); outline-offset: 1px; }
+
+.manager-compare-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 14px;
+}
+.manager-store-card {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 14px 16px;
+  background: #fff;
+  display: grid;
+  gap: 10px;
+  align-content: start;
+}
+.manager-store-card.is-home {
+  border-color: #cbd5e1;
+  background: #f8fafc;
+}
+.manager-store-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.manager-store-name {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--navy);
+}
+.manager-primary-metric {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid #eef2f7;
+}
+.manager-primary-value {
+  font-size: 26px;
+  font-weight: 700;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.1;
+}
+.manager-primary-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+}
+.manager-breakdown {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  margin: 0;
+}
+.manager-breakdown dt {
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--muted);
+}
+.manager-breakdown dd {
+  margin: 2px 0 0;
+  font-size: 15px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+}
+.manager-store-foot {
+  font-size: 11.5px;
+  color: var(--muted);
+}
+.manager-discount-title {
+  font-size: 13.5px;
+  font-weight: 600;
+  line-height: 1.35;
+}
+.manager-discount-title a {
+  color: var(--ink);
+  text-decoration: none;
+}
+.manager-discount-title a:hover {
+  color: var(--blue);
+  text-decoration: underline;
+}
+.manager-discount-ids {
+  font-size: 11.5px;
+  color: var(--muted);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+.manager-discount-hero {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--green-soft);
+  color: var(--green);
+}
+.manager-discount-amount {
+  font-size: 20px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+.manager-discount-offers {
+  font-size: 12px;
+  font-weight: 600;
+}
+.manager-discount-prices {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin: 0;
+}
+.manager-discount-prices dt {
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--muted);
+}
+.manager-discount-prices dd {
+  margin: 2px 0 0;
+  font-size: 14px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+}
+.manager-discount-fees {
+  display: block;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--muted);
+}
 .manager-table-wrap { max-height: 420px; overflow: auto; border: 1px solid var(--line); border-radius: 12px; }
+@media (max-width: 820px) {
+  .manager-compare-grid { grid-template-columns: 1fr; }
+}
 @media (max-width: 600px) {
   .view-tab { padding: 8px 12px; font-size: 13px; }
 }

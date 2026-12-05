@@ -20,6 +20,9 @@ const state = {
   sites: [],
   siteId: 'giles',
   view: 'manager',
+  managerStores: { giles: null, 'baton-rouge': null, bergeron: null },
+  managerYear: null,
+  managerModel: 'XC90',
 };
 
 const pull = { running: false, message: '', timer: null };
@@ -689,18 +692,89 @@ function renderInventory() {
   renderSearch();
 }
 
+const MANAGER_STORE_DEFS = [
+  { id: 'giles', label: 'Giles', badge: 'Home', isHome: true },
+  { id: 'baton-rouge', label: 'Baton Rouge', badge: 'Competitor', isHome: false },
+  { id: 'bergeron', label: 'Bergeron', badge: 'Competitor', isHome: false },
+];
+
+function effectiveDiscount(row) {
+  if (row.discount != null && Number.isFinite(Number(row.discount))) {
+    return Number(row.discount);
+  }
+  if (row.msrp != null && row.price != null && Number(row.msrp) >= Number(row.price)) {
+    return Number(row.msrp) - Number(row.price);
+  }
+  return null;
+}
+
+function storeNewLoanerPool(inventory) {
+  if (!inventory) return [];
+  return [...(inventory.new || []), ...(inventory.loaner || [])];
+}
+
+function countDiscountedForYear(stores, year) {
+  let count = 0;
+  for (const def of MANAGER_STORE_DEFS) {
+    for (const row of storeNewLoanerPool(stores[def.id])) {
+      if (Number(row.year) !== year) continue;
+      const d = effectiveDiscount(row);
+      if (d != null && d > 0) count += 1;
+    }
+  }
+  return count;
+}
+
+function resolveDefaultManagerYear(stores) {
+  const count2027 = countDiscountedForYear(stores, 2027);
+  const count2026 = countDiscountedForYear(stores, 2026);
+  if (count2027 > 0 && count2027 >= count2026) return '2027';
+  if (count2026 > 0) return '2026';
+  const has2027 = MANAGER_STORE_DEFS.some((def) =>
+    storeNewLoanerPool(stores[def.id]).some((row) => Number(row.year) === 2027),
+  );
+  return has2027 ? '2027' : '2026';
+}
+
+function storeLastSweepAt(siteId, inventory) {
+  const site = state.sites.find((item) => item.id === siteId);
+  const pollTime = site?.poll?.finishedAt || site?.poll?.startedAt;
+  if (pollTime) return pollTime;
+  let latestMs = 0;
+  let latestIso = null;
+  for (const group of [inventory?.new, inventory?.loaner, inventory?.preOwned]) {
+    if (!Array.isArray(group)) continue;
+    for (const row of group) {
+      if (!row.lastSeenAt) continue;
+      const ms = Date.parse(row.lastSeenAt);
+      if (Number.isFinite(ms) && ms > latestMs) {
+        latestMs = ms;
+        latestIso = row.lastSeenAt;
+      }
+    }
+  }
+  return latestIso || inventory?.generatedAt || null;
+}
+
 async function loadManagerView() {
-  const [inventoryResult, changesResult] = await Promise.allSettled([
+  const [gilesResult, brResult, bergeronResult, changesResult] = await Promise.allSettled([
     api('/api/inventory?site=giles'),
+    api('/api/inventory?site=baton-rouge'),
+    api('/api/inventory?site=bergeron'),
     api('/api/changes?site=giles&type=PRICE_CHANGED&limit=200'),
   ]);
 
-  let gilesInventory = null;
-  let priceChanges = [];
-
-  if (inventoryResult.status === 'fulfilled') {
-    gilesInventory = inventoryResult.value;
+  const gilesInventory = gilesResult.status === 'fulfilled' ? gilesResult.value : null;
+  state.managerStores = {
+    giles: gilesInventory,
+    'baton-rouge': brResult.status === 'fulfilled' ? brResult.value : null,
+    bergeron: bergeronResult.status === 'fulfilled' ? bergeronResult.value : null,
+  };
+  if (!state.managerYear) {
+    state.managerYear = resolveDefaultManagerYear(state.managerStores);
   }
+
+  let priceChanges = [];
   if (changesResult.status === 'fulfilled') {
     priceChanges = changesResult.value.items || [];
   }
@@ -732,7 +806,207 @@ async function loadManagerView() {
     stalePreOwned.sort((a, b) => (b.staleDays ?? 0) - (a.staleDays ?? 0));
   }
 
+  renderManagerStoreComparison();
+  renderManagerSelectors();
+  renderManagerDiscounts();
   renderManagerView(recentChanges, stalePreOwned);
+}
+
+function renderManagerStoreComparison() {
+  const container = $('managerStoreCompare');
+  if (!container) return;
+  container.textContent = '';
+
+  for (const def of MANAGER_STORE_DEFS) {
+    const inv = state.managerStores[def.id];
+    const card = el('article', {
+      className: `manager-store-card${def.isHome ? ' is-home' : ''}`,
+    });
+
+    const head = el('div', { className: 'manager-store-head' }, [
+      el('span', { className: 'manager-store-name', textContent: def.label }),
+      el('span', { className: `pill ${def.isHome ? 'ok' : 'baseline'}`, textContent: def.badge }),
+    ]);
+    card.append(head);
+
+    if (!inv || !inv.counts) {
+      card.append(el('p', { className: 'muted small', textContent: 'Inventory unavailable.' }));
+      container.append(card);
+      continue;
+    }
+
+    const newCount = inv.counts.new ?? 0;
+    const loanerCount = inv.counts.loaner ?? 0;
+    const preOwnedCount = inv.counts.preOwned ?? 0;
+    const totalNewLoaner = newCount + loanerCount;
+
+    card.append(
+      el('div', { className: 'manager-primary-metric' }, [
+        el('span', { className: 'manager-primary-value', textContent: numberFmt.format(totalNewLoaner) }),
+        el('span', { className: 'manager-primary-label', textContent: 'Total New + Loaners' }),
+      ]),
+    );
+
+    const breakdown = el('dl', { className: 'manager-breakdown' });
+    for (const [label, value] of [
+      ['New', newCount],
+      ['Loaner', loanerCount],
+      ['Pre-Owned', preOwnedCount],
+    ]) {
+      breakdown.append(
+        el('div', {}, [el('dt', { textContent: label }), el('dd', { textContent: numberFmt.format(value) })]),
+      );
+    }
+    card.append(breakdown);
+
+    const updatedAt = storeLastSweepAt(def.id, inv);
+    card.append(
+      el('div', {
+        className: 'manager-store-foot',
+        textContent: updatedAt ? `Last updated ${relativeTime(updatedAt)}` : 'No sweep timestamp',
+      }),
+    );
+
+    container.append(card);
+  }
+}
+
+function renderManagerSelectors() {
+  const yearPills = $('managerYearPills');
+  if (yearPills) {
+    for (const btn of yearPills.querySelectorAll('.seg-pill')) {
+      btn.setAttribute('aria-selected', String(btn.dataset.year === state.managerYear));
+    }
+  }
+  const modelPills = $('managerModelPills');
+  if (modelPills) {
+    for (const btn of modelPills.querySelectorAll('.seg-pill')) {
+      btn.setAttribute('aria-selected', String(btn.dataset.model === state.managerModel));
+    }
+  }
+}
+
+function renderManagerDiscounts() {
+  const container = $('managerDiscountCompare');
+  if (!container) return;
+  container.textContent = '';
+
+  const selectedYear = Number(state.managerYear || '2026');
+  const selectedModel = String(state.managerModel || 'XC90').toUpperCase();
+
+  for (const def of MANAGER_STORE_DEFS) {
+    const inv = state.managerStores[def.id];
+    const card = el('article', {
+      className: `manager-store-card${def.isHome ? ' is-home' : ''}`,
+    });
+
+    const head = el('div', { className: 'manager-store-head' }, [
+      el('span', { className: 'manager-store-name', textContent: def.label }),
+    ]);
+
+    if (!inv) {
+      head.append(el('span', { className: 'pill baseline', textContent: 'Unavailable' }));
+      card.append(head, el('p', { className: 'muted small', textContent: 'Inventory unavailable.' }));
+      container.append(card);
+      continue;
+    }
+
+    const candidates = [];
+    for (const row of storeNewLoanerPool(inv)) {
+      if (Number(row.year) !== selectedYear) continue;
+      if (!String(row.model || '').toUpperCase().includes(selectedModel)) continue;
+      const discount = effectiveDiscount(row);
+      if (discount == null || discount <= 0) continue;
+      candidates.push({ row, discount });
+    }
+
+    candidates.sort((a, b) => {
+      if (b.discount !== a.discount) return b.discount - a.discount;
+      const priceA = a.row.price != null ? Number(a.row.price) : Infinity;
+      const priceB = b.row.price != null ? Number(b.row.price) : Infinity;
+      return priceA - priceB;
+    });
+
+    if (candidates.length === 0) {
+      head.append(el('span', { className: 'pill baseline', textContent: `${selectedYear} ${selectedModel}` }));
+      card.append(
+        head,
+        el('p', {
+          className: 'muted small',
+          textContent: `No discounted ${selectedYear} ${selectedModel} units.`,
+        }),
+      );
+      container.append(card);
+      continue;
+    }
+
+    const { row: best, discount } = candidates[0];
+    const groupLabel = best.group === 'loaner' ? 'Loaner' : 'New';
+    head.append(
+      el('span', {
+        className: `pill ${best.group === 'loaner' ? 'mileage' : 'new'}`,
+        textContent: groupLabel,
+      }),
+    );
+    card.append(head);
+
+    const titleText =
+      [best.year, best.make, best.model, best.trim].filter(Boolean).join(' ') || best.title || '—';
+    card.append(
+      el('div', { className: 'manager-discount-title' }, [
+        best.detailUrl
+          ? el('a', {
+              href: best.detailUrl,
+              target: '_blank',
+              rel: 'noopener noreferrer',
+              textContent: titleText,
+            })
+          : titleText,
+      ]),
+    );
+
+    const idParts = [best.stock ? `Stock #${best.stock}` : null, best.vin || null].filter(Boolean);
+    if (idParts.length) {
+      card.append(el('div', { className: 'manager-discount-ids', textContent: idParts.join(' · ') }));
+    }
+
+    const hero = el('div', { className: 'manager-discount-hero' }, [
+      el('span', { className: 'manager-discount-amount', textContent: `-${moneyFmt.format(discount)}` }),
+    ]);
+    if (best.offers != null && Number(best.offers) > 0) {
+      hero.append(
+        el('span', {
+          className: 'manager-discount-offers',
+          textContent: `+${moneyFmt.format(Number(best.offers))} offers`,
+        }),
+      );
+    }
+    card.append(hero);
+
+    const prices = el('dl', { className: 'manager-discount-prices' });
+    prices.append(
+      el('div', {}, [
+        el('dt', { textContent: 'MSRP' }),
+        el('dd', { textContent: best.msrp != null ? moneyFmt.format(Number(best.msrp)) : '—' }),
+      ]),
+    );
+
+    const listedDd = el('dd', {}, [
+      best.price != null ? moneyFmt.format(Number(best.price)) : '—',
+    ]);
+    if (best.fees != null && Number(best.fees) > 0) {
+      listedDd.append(
+        el('span', {
+          className: 'manager-discount-fees',
+          textContent: `incl. ${moneyFmt.format(Number(best.fees))} fee`,
+        }),
+      );
+    }
+    prices.append(el('div', {}, [el('dt', { textContent: 'Listed Price' }), listedDd]));
+    card.append(prices);
+
+    container.append(card);
+  }
 }
 
 function renderManagerView(priceChanges, stalePreOwned) {
@@ -1279,6 +1553,22 @@ $('searchClearBtn').addEventListener('click', () => {
 
 document.querySelectorAll('.view-tab').forEach((btn) => {
   btn.addEventListener('click', () => selectView(btn.dataset.view));
+});
+
+$('managerYearPills')?.addEventListener('click', (event) => {
+  const btn = event.target.closest('.seg-pill[data-year]');
+  if (!btn || btn.dataset.year === state.managerYear) return;
+  state.managerYear = btn.dataset.year;
+  renderManagerSelectors();
+  renderManagerDiscounts();
+});
+
+$('managerModelPills')?.addEventListener('click', (event) => {
+  const btn = event.target.closest('.seg-pill[data-model]');
+  if (!btn || btn.dataset.model === state.managerModel) return;
+  state.managerModel = btn.dataset.model;
+  renderManagerSelectors();
+  renderManagerDiscounts();
 });
 
 document.addEventListener('visibilitychange', () => {

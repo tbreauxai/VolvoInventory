@@ -1139,3 +1139,99 @@ test('MSRP is only reported when the site shows a list price above the sale pric
     fixture.cleanup();
   }
 });
+
+test('GET /api/inventory?site=<id> returns counts.new, counts.loaner, and discount fields for all 3 stores', async () => {
+  const fixture = createFixture();
+  try {
+    const insertVehicle = fixture.sqlite.prepare(
+      'INSERT INTO vehicles (site_id, vin, first_seen_at, last_seen_at, last_poll_id, missing_polls, removed_at, record_json) VALUES (?, ?, ?, ?, 1, 0, NULL, ?)',
+    );
+    const stores = [
+      {
+        siteId: 'giles',
+        vin: 'YV4062RK9T1000001',
+        sourceId: 'giles-new',
+        record: {
+          vin: 'YV4062RK9T1000001',
+          year: 2026,
+          make: 'Volvo',
+          model: 'XC90',
+          trim: 'B6 Plus',
+          condition: 'New',
+          price: 61500,
+          msrp: 66000,
+          discount: 4500,
+          offers: 1000,
+          fees: 425,
+          stock: 'G1001',
+          detailUrl: 'https://www.gilesvolvocars.com/new/Volvo/YV4062RK9T1000001.htm',
+          sourceId: 'giles-new',
+        },
+      },
+      {
+        siteId: 'baton-rouge',
+        vin: 'YV4062RK9T1000002',
+        sourceId: 'baton-rouge-new',
+        record: {
+          vin: 'YV4062RK9T1000002',
+          year: 2027,
+          make: 'Volvo',
+          model: 'XC60',
+          trim: 'B5 Core',
+          condition: 'New',
+          price: 49200,
+          msrp: 52500,
+          discount: 3300,
+          stock: 'BR2001',
+          detailUrl: 'https://www.allstarvolvocars.com/new/Volvo/YV4062RK9T1000002.htm',
+          sourceId: 'baton-rouge-new',
+        },
+      },
+      {
+        siteId: 'bergeron',
+        vin: 'YV4062RK9T1000003',
+        sourceId: 'bergeron-loaners',
+        record: {
+          vin: 'YV4062RK9T1000003',
+          year: 2026,
+          make: 'Volvo',
+          model: 'XC40',
+          trim: 'B5 Ultra',
+          condition: 'New',
+          status: 'Loaner',
+          price: 41000,
+          msrp: 46500,
+          stock: 'BG3001',
+          detailUrl: 'https://www.bergeronvolvocars.com/new/Volvo/YV4062RK9T1000003.htm',
+          sourceId: 'bergeron-loaners',
+        },
+      },
+    ];
+
+    for (const entry of stores) {
+      insertVehicle.run(entry.siteId, entry.vin, NOW, NOW, JSON.stringify(entry.record));
+    }
+
+    for (const entry of stores) {
+      const response = await inventoryRoute({
+        request: new Request(`https://dash.test/api/inventory?site=${entry.siteId}`),
+        env: fixture.env,
+      });
+      assert.equal(response.status, 200);
+      const body = await response.json();
+      assert.equal(body.ok, true);
+      assert.equal(typeof body.counts.new, 'number');
+      assert.equal(typeof body.counts.loaner, 'number');
+      const pool = [...body.new, ...body.loaner];
+      const unit = pool.find((row) => row.vin === entry.vin);
+      assert.ok(unit, `expected ${entry.vin} in ${entry.siteId} pool`);
+      assert.equal(unit.year, entry.record.year);
+      assert.equal(unit.model, entry.record.model);
+      assert.equal(unit.msrp, entry.record.msrp);
+      assert.equal(unit.price, entry.record.price);
+      assert.equal(typeof unit.discount, 'number');
+    }
+  } finally {
+    fixture.cleanup();
+  }
+});
