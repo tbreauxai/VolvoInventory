@@ -78,6 +78,10 @@ export function inventoryRow(
   const lastChange = changes.length ? changes[changes.length - 1] : null;
   const lastPriceChange = priceChanges.length ? priceChanges[priceChanges.length - 1] : null;
 
+  const price = numberOrNull(record.price);
+  const msrp = numberOrNull(record.msrp);
+  const discount = msrp != null && price != null && msrp >= price ? msrp - price : null;
+
   return {
     vin: vehicle.vin,
     group: classifyCondition(record, { newSourceIds }),
@@ -89,9 +93,10 @@ export function inventoryRow(
     title: stringOrNull(record.title),
     stock: stringOrNull(record.stock),
     mileage: numberOrNull(record.mileage),
-    price: numberOrNull(record.price),
+    price,
     priceText: stringOrNull(record.priceText),
-    msrp: numberOrNull(record.msrp),
+    msrp,
+    discount,
     status: stringOrNull(record.status),
     detailUrl: stringOrNull(record.detailUrl),
     sources: Array.isArray(record.sources) ? record.sources : [],
@@ -175,6 +180,8 @@ export const CSV_COLUMNS = [
   'mileage',
   'price',
   'priceText',
+  'msrp',
+  'discount',
   'firstPrice',
   'priceChangeCount',
   'lastPriceDelta',

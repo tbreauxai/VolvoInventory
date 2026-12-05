@@ -465,7 +465,9 @@ function renderInventoryTable(table, rows, emptyText, { showGroup = false } = {}
         ['VIN', ''],
         ['Vehicle', ''],
         ['Miles', 'num'],
-        ['Price', 'num'],
+        ['MSRP', 'num'],
+        ['Discount', 'num'],
+        ['Listed Price', 'num'],
         ['Changed', ''],
         ['Status', ''],
       ]
@@ -473,7 +475,9 @@ function renderInventoryTable(table, rows, emptyText, { showGroup = false } = {}
         ['VIN', ''],
         ['Vehicle', ''],
         ['Miles', 'num'],
-        ['Price', 'num'],
+        ['MSRP', 'num'],
+        ['Discount', 'num'],
+        ['Listed Price', 'num'],
         ['Changed', ''],
         ['Status', ''],
       ];
@@ -521,11 +525,28 @@ function renderInventoryTable(table, rows, emptyText, { showGroup = false } = {}
         textContent: item.mileage == null ? '—' : numberFmt.format(item.mileage),
       }),
     );
+    const discount =
+      item.discount ??
+      (item.msrp != null && item.price != null && item.msrp >= item.price
+        ? item.msrp - item.price
+        : null);
+    row.append(
+      el('td', {
+        className: 'num',
+        textContent: item.msrp != null ? moneyFmt.format(item.msrp) : '—',
+      }),
+    );
+    row.append(
+      el('td', {
+        className: 'num',
+        textContent: discount != null ? moneyFmt.format(discount) : '—',
+      }),
+    );
     row.append(
       el('td', {
         className: 'num',
         textContent:
-          item.priceText || (item.price != null ? moneyFmt.format(item.price) : '—'),
+          item.price != null ? moneyFmt.format(item.price) : item.priceText || '—',
       }),
     );
 
