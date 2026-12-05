@@ -278,7 +278,11 @@ async function pullAllStores() {
 
     try {
       const br = await captureBatonRouge(apiBase, setStep);
-      summary.push(`Baton Rouge: ${br.total ?? 0} VINs`);
+      const countText =
+        br.totalCount && br.total < br.totalCount
+          ? `${br.total ?? 0}/${br.totalCount}`
+          : `${br.total ?? 0}`;
+      summary.push(`Baton Rouge: ${countText} VINs`);
     } catch (e) {
       errors.push(`Baton Rouge: ${e.message}`);
     }

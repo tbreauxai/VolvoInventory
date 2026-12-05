@@ -118,7 +118,7 @@ async function navigateAndReadTab(tabId, url) {
             const hasLinks = document.querySelector('a[href*="/inventory/new/volvo/"]');
             if (hasLinks) break;
           } else {
-            const hasCards = document.querySelector('div[data-itemid]');
+            const hasCards = document.querySelector('div[data-itemid][data-vin]');
             const label = document.querySelector('.vehicle_results_label')?.textContent || '';
             const isZero = /Results:\s*0\s*Vehicles?/i.test(label);
             const hasEmpty = document.querySelector('.no-results, .empty-results, [data-empty]');
@@ -140,11 +140,53 @@ async function navigateAndReadTab(tabId, url) {
             // ignore
           }
         }
-        const labelEl = document.querySelector('.vehicle_results_label');
-        const labelText = labelEl ? labelEl.textContent.trim() : '';
-        const cardCount = document.querySelectorAll('div[data-itemid]').length;
-        const countMatch = /Results:\s*(\d+)\s*Vehicles?/i.exec(labelText);
-        const resultsCount = countMatch ? Number(countMatch[1]) : 0;
+        const parseResultsCount = () => {
+          const el = document.querySelector('.vehicle_results_label');
+          const txt = el ? el.textContent.trim() : '';
+          const m = /Results:\s*(\d+)\s*Vehicles?/i.exec(txt);
+          return { labelText: txt, resultsCount: m ? Number(m[1]) : 0 };
+        };
+        let { labelText, resultsCount } = parseResultsCount();
+        let cardCount = document.querySelectorAll('div[data-itemid]').length;
+        if (!isOverview && resultsCount > cardCount) {
+          for (let clickIdx = 0; clickIdx < 6 && cardCount < resultsCount; clickIdx += 1) {
+            const btn = [...document.querySelectorAll('button, a')].find(
+              (el) =>
+                el.offsetParent !== null &&
+                /^(?:load|show|view)\s+more(?:\s+vehicles?)?$/i.test((el.textContent || '').trim()),
+            );
+            if (!btn) break;
+            const prevCount = cardCount;
+            btn.click();
+            const growDeadline = Date.now() + 3500;
+            while (Date.now() < growDeadline) {
+              await sleep(250);
+              const nowCount = document.querySelectorAll('div[data-itemid]').length;
+              if (nowCount > prevCount) {
+                cardCount = nowCount;
+                break;
+              }
+            }
+            if (cardCount <= prevCount) break;
+          }
+          ({ labelText, resultsCount } = parseResultsCount());
+        }
+        const paginationUrls = [];
+        for (const a of document.querySelectorAll(
+          '.pagination a[href], a[rel="next"], a[href*="page="i], a[href*="start="i]',
+        )) {
+          try {
+            const u = new URL(a.getAttribute('href'), window.location.origin);
+            if (u.origin === window.location.origin && u.pathname === window.location.pathname) {
+              const s = u.toString();
+              if (s !== window.location.href && !paginationUrls.includes(s)) {
+                paginationUrls.push(s);
+              }
+            }
+          } catch {
+            // ignore
+          }
+        }
         const totalMatch = /([\d,]+)\s+total\s+(?:[a-z-]+\s+){0,3}vehicles/i.exec(
           document.body?.innerText || '',
         );
@@ -173,6 +215,7 @@ async function navigateAndReadTab(tabId, url) {
           storeTotal,
           labelText,
           cardCount,
+          paginationUrls,
           isOverview,
         };
       },
@@ -243,12 +286,10 @@ export async function captureBatonRouge(apiBase, onProgress = () => {}) {
       }
     };
     for (const u of overview.modelUrls || []) addModelUrl(u);
-    if (modelUrls.length === 0) {
-      for (const slug of FALLBACK_BR_MODELS) {
-        addModelUrl(
-          `https://www.volvocarsbatonrouge.com/inventory/new/volvo/${slug}?paymenttype=cash&instock=true&intransit=true&inproduction=true`,
-        );
-      }
+    for (const slug of FALLBACK_BR_MODELS) {
+      addModelUrl(
+        `https://www.volvocarsbatonrouge.com/inventory/new/volvo/${slug}?paymenttype=cash&instock=true&intransit=true&inproduction=true`,
+      );
     }
 
     const visited = new Set([overview.url]);
@@ -270,21 +311,33 @@ export async function captureBatonRouge(apiBase, onProgress = () => {}) {
         collectedResults += page1.resultsCount || page1.cardCount || 0;
 
         const cardsPerPage = Math.max(page1.cardCount || 0, 10);
-        const totalPages =
-          page1.resultsCount > cardsPerPage
-            ? Math.min(8, Math.ceil(page1.resultsCount / cardsPerPage))
-            : 1;
-        for (let p = 2; p <= totalPages; p += 1) {
-          const nextUrl = new URL(baseUrl);
-          nextUrl.searchParams.set('page', String(p));
-          const nextStr = nextUrl.toString();
-          if (visited.has(nextStr)) continue;
-          visited.add(nextStr);
-          await JITTER_SLEEP();
-          onProgress(`Baton Rouge: model ${i + 1}/${modelUrls.length} (p.${p})…`);
-          const nextPage = await navigateAndReadTab(tab.id, nextStr);
-          if (nextPage.cardCount > 0) pages.push({ url: nextPage.url, html: nextPage.html });
-          if (nextPage.cardCount < cardsPerPage) break;
+        const explicitNext = (page1.paginationUrls || []).filter((u) => !visited.has(u));
+        if (page1.resultsCount > page1.cardCount && explicitNext.length) {
+          for (const nextStr of explicitNext.slice(0, 8)) {
+            if (visited.has(nextStr)) continue;
+            visited.add(nextStr);
+            await JITTER_SLEEP();
+            onProgress(`Baton Rouge: model ${i + 1}/${modelUrls.length} (next page)…`);
+            const nextPage = await navigateAndReadTab(tab.id, nextStr);
+            if (nextPage.cardCount > 0) pages.push({ url: nextPage.url, html: nextPage.html });
+          }
+        } else {
+          const totalPages =
+            page1.resultsCount > cardsPerPage
+              ? Math.min(8, Math.ceil(page1.resultsCount / cardsPerPage))
+              : 1;
+          for (let p = 2; p <= totalPages; p += 1) {
+            const nextUrl = new URL(baseUrl);
+            nextUrl.searchParams.set('page', String(p));
+            const nextStr = nextUrl.toString();
+            if (visited.has(nextStr)) continue;
+            visited.add(nextStr);
+            await JITTER_SLEEP();
+            onProgress(`Baton Rouge: model ${i + 1}/${modelUrls.length} (p.${p})…`);
+            const nextPage = await navigateAndReadTab(tab.id, nextStr);
+            if (nextPage.cardCount > 0) pages.push({ url: nextPage.url, html: nextPage.html });
+            if (nextPage.cardCount < cardsPerPage) break;
+          }
         }
       }
     } catch (err) {
