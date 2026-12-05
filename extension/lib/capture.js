@@ -214,11 +214,14 @@ const FALLBACK_BR_MODELS = [
 ];
 
 export async function captureBatonRouge(apiBase, onProgress = () => {}) {
+  const [prevTab] = await chrome.tabs.query({ active: true, currentWindow: true });
   const existingTabs = await chrome.tabs.query({ url: 'https://www.volvocarsbatonrouge.com/*' });
   const reusableTab = existingTabs.find((t) => t?.id != null);
   const createdTab = !reusableTab;
   onProgress(reusableTab ? 'Baton Rouge: using open tab…' : 'Baton Rouge: opening tab…');
-  const tab = reusableTab || (await chrome.tabs.create({ active: false }));
+  const tab = reusableTab
+    ? await chrome.tabs.update(reusableTab.id, { active: true })
+    : await chrome.tabs.create({ active: true });
 
   try {
     const overview = await navigateAndReadTab(
@@ -308,6 +311,9 @@ export async function captureBatonRouge(apiBase, onProgress = () => {}) {
     return body;
   } finally {
     if (createdTab) await chrome.tabs.remove(tab.id).catch(() => {});
+    if (prevTab?.id != null && prevTab.id !== tab.id) {
+      await chrome.tabs.update(prevTab.id, { active: true }).catch(() => {});
+    }
   }
 }
 
