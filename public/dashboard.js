@@ -1430,7 +1430,7 @@ function renderAll() {
   renderHealth();
 
   const managerView = $('managerView');
-  const storePanels = document.querySelectorAll('.panel:not(.manager-panel)');
+  const storePanels = document.querySelectorAll('.panel:not(.manager-panel):not(.search-panel)');
   if (state.view === 'manager') {
     managerView.hidden = false;
     for (const panel of storePanels) panel.hidden = true;

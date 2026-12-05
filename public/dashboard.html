@@ -70,6 +70,31 @@
         </dl>
       </section>
 
+      <section class="panel search-panel" aria-labelledby="searchTitle">
+        <div class="panel-head">
+          <div>
+            <h2 id="searchTitle">Search inventory <span class="inventory-count" id="searchCount" hidden></span></h2>
+            <p class="muted">Filter by stock #, VIN, year, model, or trim (e.g. <code>2026 XC90 Plus</code>)</p>
+          </div>
+          <div class="panel-actions">
+            <button class="btn btn-ghost" id="searchClearBtn" type="button" hidden>Clear</button>
+          </div>
+        </div>
+        <div class="search-bar">
+          <input
+            class="search-input"
+            id="searchInput"
+            type="search"
+            placeholder="Search by Stock #, VIN, or vehicle (e.g. 2026, XC90 Plus)…"
+            autocomplete="off"
+            aria-label="Search inventory by stock number, VIN, or vehicle"
+          />
+        </div>
+        <div class="table-scroll search-results" id="searchResultsWrap" hidden>
+          <table class="inventory-table" id="searchResultsTable" aria-label="Search results"></table>
+        </div>
+      </section>
+
       <section class="panel manager-panel" id="managerView" aria-labelledby="managerTitle">
         <div class="panel-head">
           <div>
@@ -117,31 +142,6 @@
             </div>
             <div class="manager-compare-grid" id="managerDiscountCompare"></div>
           </div>
-        </div>
-      </section>
-
-      <section class="panel search-panel" aria-labelledby="searchTitle">
-        <div class="panel-head">
-          <div>
-            <h2 id="searchTitle">Search inventory <span class="inventory-count" id="searchCount" hidden></span></h2>
-            <p class="muted">Filter by stock #, VIN, year, model, or trim (e.g. <code>2026 XC90 Plus</code>)</p>
-          </div>
-          <div class="panel-actions">
-            <button class="btn btn-ghost" id="searchClearBtn" type="button" hidden>Clear</button>
-          </div>
-        </div>
-        <div class="search-bar">
-          <input
-            class="search-input"
-            id="searchInput"
-            type="search"
-            placeholder="Search by Stock #, VIN, or vehicle (e.g. 2026, XC90 Plus)…"
-            autocomplete="off"
-            aria-label="Search inventory by stock number, VIN, or vehicle"
-          />
-        </div>
-        <div class="table-scroll search-results" id="searchResultsWrap" hidden>
-          <table class="inventory-table" id="searchResultsTable" aria-label="Search results"></table>
         </div>
       </section>
 
