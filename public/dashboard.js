@@ -645,10 +645,19 @@ function renderSearch() {
         ...(inventory.unknown || []),
       ]
     : [];
-  const matches = all.filter((item) => {
-    const haystack = vehicleSearchText(item);
-    return tokens.every((token) => haystack.includes(token));
-  });
+  const matches = all
+    .filter((item) => {
+      const haystack = vehicleSearchText(item);
+      return tokens.every((token) => haystack.includes(token));
+    })
+    .sort((a, b) => {
+      const aHasStock = String(a.stock || '').trim() ? 1 : 0;
+      const bHasStock = String(b.stock || '').trim() ? 1 : 0;
+      if (aHasStock !== bHasStock) return bHasStock - aHasStock;
+      const aPrice = Number.isFinite(a.price) ? a.price : Number.POSITIVE_INFINITY;
+      const bPrice = Number.isFinite(b.price) ? b.price : Number.POSITIVE_INFINITY;
+      return aPrice - bPrice;
+    });
 
   countEl.hidden = false;
   countEl.textContent = `${numberFmt.format(matches.length)} match${matches.length === 1 ? '' : 'es'}`;
