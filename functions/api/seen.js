@@ -93,7 +93,16 @@ export async function onRequestPost({ request, env }) {
   }
 
   let dismissed = 0;
-  if (dismissIds.length) {
+  if (body?.dismissAll === true) {
+    const result = await db
+      .prepare(
+        `UPDATE events SET dismissed_at = ?, seen_at = COALESCE(seen_at, ?)
+         WHERE site_id = ? AND dismissed_at IS NULL`,
+      )
+      .bind(now, now, siteId)
+      .run();
+    dismissed = Number(result.meta?.changes) || 0;
+  } else if (dismissIds.length) {
     const placeholders = dismissIds.map(() => '?').join(', ');
     const result = await db
       .prepare(

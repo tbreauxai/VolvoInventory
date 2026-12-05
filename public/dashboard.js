@@ -141,6 +141,7 @@ function renderSummary() {
         : 'Needs attention'
     : '—';
   $('markAllBtn').disabled = state.unseen === 0;
+  $('clearAllBtn').disabled = state.items.length === 0;
   $('footerClock').textContent = new Date().toLocaleString();
 }
 
@@ -1244,8 +1245,25 @@ async function dismissEvent(id) {
   }
 }
 
+async function clearAllEvents() {
+  try {
+    const result = await api(withSite('/api/seen'), {
+      method: 'POST',
+      body: JSON.stringify({ dismissAll: true }),
+    });
+    state.items = [];
+    state.unseen = result.unseenCount ?? 0;
+    renderFilters();
+    renderFeed();
+    renderSummary();
+  } catch (error) {
+    setConnection('bad', error.message);
+  }
+}
+
 $('pullBtn').addEventListener('click', startPull);
 $('refreshBtn').addEventListener('click', () => load());
+$('clearAllBtn').addEventListener('click', clearAllEvents);
 $('markAllBtn').addEventListener('click', markAllSeen);
 $('reloadBtn').addEventListener('click', () => load());
 $('searchInput').addEventListener('input', (event) => {

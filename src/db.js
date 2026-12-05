@@ -504,7 +504,16 @@ export class WatcherDb {
     return toNumber(result.changes);
   }
 
-  dismiss({ ids, now = nowIso() }) {
+  dismiss({ ids, all = false, now = nowIso() }) {
+    if (all) {
+      const result = this.db
+        .prepare(
+          `UPDATE events SET dismissed_at = ?, seen_at = COALESCE(seen_at, ?)
+           WHERE dismissed_at IS NULL`,
+        )
+        .run(now, now);
+      return toNumber(result.changes);
+    }
     if (!Array.isArray(ids) || !ids.length) return 0;
     const placeholders = ids.map(() => '?').join(', ');
     const result = this.db

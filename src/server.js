@@ -191,7 +191,7 @@ export function createHttpServer({ config, logger, db, scheduler, client }) {
         const ids = parseIds(body.ids);
         const dismissIds = parseIds(body.dismiss);
         const markedSeen = db.markSeen({ ids, all: body.all === true });
-        const dismissed = db.dismiss({ ids: dismissIds });
+        const dismissed = db.dismiss({ ids: dismissIds, all: body.dismissAll === true });
         const summary = db.summary();
         sendJson(res, 200, {
           ok: true,

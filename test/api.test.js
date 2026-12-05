@@ -136,6 +136,37 @@ test('dismiss hides an event from the default feed and the unseen count', async 
   }
 });
 
+test('dismissAll clears all active events from the feed in one call', async () => {
+  const context = await startServer();
+  try {
+    context.db.insertEvent({
+      vin: 'YV4M22RJ6V1598103',
+      type: 'NEW_LISTING',
+      message: 'New listing 1',
+      payload: { title: '2027 Volvo XC60' },
+    });
+    context.db.insertEvent({
+      vin: 'YV4M22RJ6V1598104',
+      type: 'PRICE_CHANGED',
+      message: 'Price drop $500',
+      payload: { title: '2027 Volvo XC90' },
+    });
+    const response = await fetch(`${context.base}/api/seen`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ dismissAll: true }),
+    });
+    const result = await response.json();
+    assert.equal(result.dismissed, 2);
+    assert.equal(result.unseenCount, 0);
+
+    const changes = await (await fetch(`${context.base}/api/changes`)).json();
+    assert.equal(changes.items.length, 0);
+  } finally {
+    await stop(context);
+  }
+});
+
 test('POST /api/sweep starts a background sweep that outlives the response', async () => {
   let release;
   const gate = new Promise((resolve) => {
