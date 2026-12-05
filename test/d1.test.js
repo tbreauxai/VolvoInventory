@@ -931,6 +931,7 @@ function brSrpVehicle({
   title = '2026 Volvo XC60 B5 AWD Plus',
   price = 51282,
   msrp = 58905,
+  cta = true,
   slug = '2026-volvo-xc60-sport-utility',
 }) {
   const lower = vin.toLowerCase();
@@ -940,7 +941,11 @@ function brSrpVehicle({
 <em class="primaryicon-options-btn-new info-icon-css" data-vin="${vin}" tabindex="0"></em>
 <h2 class="mb-0 vehiclebox-title-main"> ${title} </h2>
 <div id="${lower}-price-summary-value" class="">${msrp.toLocaleString('en-US')}</div>
-<div id="cta-params-${vin}" data-cta-params="{&quot;priceLabel&quot;:&quot;Your Price&quot;,&quot;priceValue&quot;:${price}.0}"></div>
+${
+  cta
+    ? `<div id="cta-params-${vin}" data-cta-params="{&quot;priceLabel&quot;:&quot;Your Price&quot;,&quot;priceValue&quot;:${price}.0}"></div>`
+    : ''
+}
 </a></div>`;
 }
 
@@ -1048,4 +1053,89 @@ test('combinePageTotals still sums distinct model pages', () => {
 
   const totals = combinePageTotals([xc60, xc90]);
   assert.equal(totals.pageTotals, 60, 'distinct models sum: 40 + 20');
+});
+
+test('MSRP is only reported when the site shows a list price above the sale price', async () => {
+  const fixture = createFixture();
+  const mirroredVin = 'YV4M12RC1T1481461'; // the panel repeats the advertised price
+  const splitVin = 'YV4M12RC9T1454928'; // the CTA element lives outside the card
+  const panelOnlyVin = 'YV4062PE5T1501747'; // no CTA at all
+  const jsonLdMirrorVin = 'YV4K92UC3T2903893'; // offers.highPrice mirrors offers.price
+  const jsonLdRealVin = 'YV4M22RC0V1571510';
+
+  const modelUrl = 'https://www.volvocarsbatonrouge.com/inventory/new/volvo/xc60';
+  const mirroredPage = brSrpPage([brSrpVehicle({ vin: mirroredVin, price: 51282, msrp: 51282 })]);
+  const splitPage =
+    brSrpPage([brSrpVehicle({ vin: splitVin, price: 51282, msrp: 58905, cta: false })]) +
+    `<div id="cta-params-${splitVin}" data-cta-params="{&quot;priceLabel&quot;:&quot;Your Price&quot;,&quot;priceValue&quot;:51282.0}"></div>`;
+  const panelOnlyPage = brSrpPage([
+    brSrpVehicle({ vin: panelOnlyVin, price: 58905, msrp: 58905, cta: false }),
+  ]);
+  const jsonLdPage = brPage([
+    {
+      '@context': 'https://schema.org',
+      '@type': 'Vehicle',
+      vehicleIdentificationNumber: jsonLdMirrorVin,
+      name: '2027 Volvo XC60 B5 Plus',
+      offers: { '@type': 'Offer', price: 40000, highPrice: 40000 },
+    },
+    {
+      '@context': 'https://schema.org',
+      '@type': 'Vehicle',
+      vehicleIdentificationNumber: jsonLdRealVin,
+      name: '2027 Volvo XC60 B5 Plus',
+      offers: { '@type': 'Offer', price: 45000, highPrice: 47000 },
+    },
+  ]);
+
+  const response = await captureRoute({
+    request: new Request('https://dash.test/api/capture?site=baton-rouge', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        pages: [
+          { url: modelUrl, html: mirroredPage },
+          { url: `${modelUrl}?page=2`, html: splitPage },
+          { url: `${modelUrl}?page=3`, html: panelOnlyPage },
+          { url: 'https://www.volvocarsbatonrouge.com/inventory/new/volvo/xc90', html: jsonLdPage },
+        ],
+      }),
+    }),
+    env: fixture.env,
+  });
+  assert.equal(response.status, 200);
+
+  try {
+    const inventory = await buildInventory(fixture.env, { siteId: 'baton-rouge', now: NOW });
+    const byVin = new Map(
+      [...inventory.new, ...inventory.loaner, ...inventory.preOwned, ...inventory.unknown].map((row) => [
+        row.vin,
+        row,
+      ]),
+    );
+
+    const mirrored = byVin.get(mirroredVin);
+    assert.equal(mirrored.price, 51282);
+    assert.equal(mirrored.msrp, null, 'a panel that repeats the sale price is not an MSRP');
+    assert.equal(mirrored.discount, null);
+
+    const split = byVin.get(splitVin);
+    assert.equal(split.price, 51282, 'the CTA price is read even when it sits outside the card');
+    assert.equal(split.msrp, 58905);
+    assert.equal(split.discount, 7623);
+
+    const panelOnly = byVin.get(panelOnlyVin);
+    assert.equal(panelOnly.price, 58905);
+    assert.equal(panelOnly.msrp, null, 'the only price on a card cannot double as its MSRP');
+
+    const mirror = byVin.get(jsonLdMirrorVin);
+    assert.equal(mirror.price, 40000);
+    assert.equal(mirror.msrp, null, 'offers.highPrice mirroring offers.price is not an MSRP');
+
+    const real = byVin.get(jsonLdRealVin);
+    assert.equal(real.msrp, 47000);
+    assert.equal(real.discount, 2000);
+  } finally {
+    fixture.cleanup();
+  }
 });

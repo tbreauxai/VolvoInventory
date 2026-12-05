@@ -197,6 +197,8 @@ async function navigateAndReadTab(tabId, url) {
         const blocks = [
           ...document.querySelectorAll('.vehicle_results_block'),
           ...cards,
+          // The advertised price sits in these, and not always inside the card markup.
+          ...document.querySelectorAll('[data-cta-params]'),
           ...document.querySelectorAll('script[type="application/ld+json"]'),
         ];
         const bodyText = document.body?.innerText || '';

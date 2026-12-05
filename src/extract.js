@@ -232,6 +232,7 @@ function extractPriceFields(source, priceConfig) {
     const fallback = firstValue(source, priceConfig.fallbackPricePaths || []);
     if (fallback != null) priceText = fallback;
   }
+  const msrpFromLabel = msrpText != null;
   if (msrpText == null) {
     const fallback = firstValue(source, priceConfig.fallbackMsrpPaths || []);
     if (fallback != null) msrpText = fallback;
@@ -240,6 +241,10 @@ function extractPriceFields(source, priceConfig) {
   const price = parseMoney(priceText);
   const savings = parseMoney(savingsText);
   let msrp = parseMoney(msrpText);
+  // A fallback path (Dealer.com's retailPrice feeds both price and MSRP) can hand back the very
+  // figure the sale price came from; that is not a list price. Only a label the site printed as
+  // MSRP is kept when it does not sit above the asking price.
+  if (msrp != null && price != null && msrp <= price && !msrpFromLabel) msrp = null;
   if (msrp == null && price != null && savings != null && savings > 0) {
     msrp = price + savings;
   }
@@ -248,7 +253,7 @@ function extractPriceFields(source, priceConfig) {
     price,
     priceText: stringOrNull(priceText),
     msrp,
-    msrpText: stringOrNull(msrpText) || (msrp != null ? formatMoney(msrp) : null),
+    msrpText: msrp != null ? stringOrNull(msrpText) || formatMoney(msrp) : null,
     savings,
     savingsText: stringOrNull(savingsText),
   };
@@ -488,6 +493,11 @@ function mapJsonLdVehicle(item, pageUrl, config) {
 
   if (direct.price == null && offers.price != null) direct.price = offers.price;
   if (direct.msrp == null && offers.highPrice != null) direct.msrp = offers.highPrice;
+  // Baton Rouge mirrors offers.price into highPrice. An MSRP only exists when the high price is
+  // strictly above the asking price, otherwise it would be reported as a $0 discount.
+  const ldPrice = parseMoney(direct.price);
+  const ldMsrp = parseMoney(direct.msrp);
+  if (ldMsrp != null && (ldPrice == null || ldMsrp <= ldPrice)) direct.msrp = null;
   if (direct.availability == null && offers.availability != null) direct.availability = offers.availability;
 
   const driveSegment = lastPathSegment(direct.driveRaw);
@@ -1030,6 +1040,15 @@ export function extractPageSrpFast(html, pageUrl, config) {
   const warnings = { invalidVin: 0, missingVin: 0 };
   const merged = new Map();
 
+  // The advertised price lives in a CTA element that is not always inside the card markup (the
+  // site renders it in a sibling), so index the whole page by VIN before slicing cards.
+  const ctaPrices = new Map();
+  for (const tag of text.matchAll(/<[^>]*\bdata-cta-params="([^"]*)"[^>]*>/gi)) {
+    const vin = /-([A-HJ-NPR-Z0-9]{17})\b/.exec(tag[0])?.[1];
+    const value = /priceValue(?:&quot;|")\s*:\s*([\d.]+)/.exec(tag[1])?.[1];
+    if (vin && value) ctaPrices.set(vin, value);
+  }
+
   for (let index = 0; index < cards.length; index += 1) {
     const start = cards[index].index;
     const end =
@@ -1046,13 +1065,19 @@ export function extractPageSrpFast(html, pageUrl, config) {
 
     const title = /\bvehiclebox-title-main"[^>]*>([^<]+)</.exec(card)?.[1];
     const href = /<a\b[^>]*\bhref="([^"]*\/viewdetails\/[^"]*)"/.exec(card)?.[1];
-    // The card shows an MSRP-ish panel and the advertised price the CTA uses; the CTA value wins.
-    const ctaPrice = /priceValue&quot;:([\d.]+)/.exec(card)?.[1];
-    const summaryPrice =
-      /-price-summary-value"[^>]*>\s*\$?\s*([\d,]+)/.exec(card)?.[1] ||
+    // The card's summary panel is the list price only while it sits above the advertised price;
+    // when the site puts the sale price there, the panel is the price and there is no MSRP to
+    // report. A printed MSRP label always outranks the panel.
+    const panelPrice = /-price-summary-value"[^>]*>\s*\$?\s*([\d,]+)/.exec(card)?.[1] || null;
+    const labeledMsrp =
+      /\b(?:Total\s+MSRP|Base\s+MSRP|MSRP|Sticker\s+Price|List\s+Price)\b[\s\S]{0,80}?\$?\s*([\d,]{4,})/i.exec(
+        card,
+      )?.[1] ||
       /\bdata-msrp="([\d,.]+)"/i.exec(card)?.[1] ||
       /msrp&quot;:([\d.]+)/i.exec(card)?.[1] ||
-      /MSRP\b[\s\S]{0,60}?\$\s*([\d,]{4,})/i.exec(card)?.[1];
+      null;
+    const ctaPrice =
+      ctaPrices.get(vin) || /priceValue(?:&quot;|")\s*:\s*([\d.]+)/.exec(card)?.[1] || null;
     const savingsText =
       /(?:Dealer\s+Discount|Savings|You\s+Save|Discount)\b[\s\S]{0,60}?\$\s*([\d,]{2,})/i.exec(card)?.[1] ||
       null;
@@ -1064,13 +1089,21 @@ export function extractPageSrpFast(html, pageUrl, config) {
       /\bStock\s*#?\s*:?\s*(?:<[^>]+>\s*)*([A-Z0-9-]{3,16})/i.exec(card)?.[1] ||
       null;
 
-    const parsedPrice = parseMoney(ctaPrice ?? summaryPrice ?? null);
+    const parsedPrice = parseMoney(ctaPrice ?? panelPrice ?? null);
     const parsedSavings = parseMoney(savingsText);
-    const parsedMsrp =
-      parseMoney(summaryPrice ?? null) ??
-      (parsedPrice != null && parsedSavings != null && parsedSavings > 0
-        ? parsedPrice + parsedSavings
-        : null);
+    const parsedPanel = parseMoney(panelPrice);
+    let parsedMsrp = parseMoney(labeledMsrp);
+    if (parsedMsrp == null && parsedPanel != null && parsedPrice != null && parsedPanel > parsedPrice) {
+      parsedMsrp = parsedPanel;
+    }
+    if (
+      parsedMsrp == null &&
+      parsedPrice != null &&
+      parsedSavings != null &&
+      parsedSavings > 0
+    ) {
+      parsedMsrp = parsedPrice + parsedSavings;
+    }
 
     const finalized = finalizeVehicle(
       {
