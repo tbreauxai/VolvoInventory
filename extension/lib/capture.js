@@ -40,7 +40,7 @@ function extractNextUrls(html, pageUrl) {
 }
 
 export async function captureBergeron(apiBase, onProgress = () => {}) {
-  const startUrl = 'https://www.bergeronvolvocars.com/all-inventory/index.htm';
+  const startUrl = 'https://www.bergeronvolvocars.com/new-inventory/index.htm';
   const queue = [startUrl];
   const visited = new Set();
   const pages = [];
