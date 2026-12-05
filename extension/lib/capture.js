@@ -1,4 +1,8 @@
 const SLEEP = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const JITTER_SLEEP = (minMs = 2000, spreadMs = 1400) =>
+  SLEEP(minMs + Math.floor(Math.random() * spreadMs));
+const AKAMAI_BLOCK_MSG =
+  'Baton Rouge blocked by Akamai (Access Denied). Clear cookies for volvocarsbatonrouge.com (or open it in a normal tab / switch network) and retry.';
 
 function extractNextUrls(html, pageUrl) {
   const base = new URL(pageUrl);
@@ -186,7 +190,7 @@ async function navigateAndReadTab(tabId, url) {
     throw new Error(`Could not read Baton Rouge page (${url}) — tab returned no result`);
   }
   if (result.blocked) {
-    throw new Error('Baton Rouge blocked by Akamai (Access Denied) — wait a few minutes before retrying');
+    throw new Error(AKAMAI_BLOCK_MSG);
   }
   return result;
 }
@@ -210,8 +214,11 @@ const FALLBACK_BR_MODELS = [
 ];
 
 export async function captureBatonRouge(apiBase, onProgress = () => {}) {
-  onProgress('Baton Rouge: opening background tab…');
-  const tab = await chrome.tabs.create({ active: false });
+  const existingTabs = await chrome.tabs.query({ url: 'https://www.volvocarsbatonrouge.com/*' });
+  const reusableTab = existingTabs.find((t) => t?.id != null);
+  const createdTab = !reusableTab;
+  onProgress(reusableTab ? 'Baton Rouge: using open tab…' : 'Baton Rouge: opening tab…');
+  const tab = reusableTab || (await chrome.tabs.create({ active: false }));
 
   try {
     const overview = await navigateAndReadTab(
@@ -233,49 +240,57 @@ export async function captureBatonRouge(apiBase, onProgress = () => {}) {
       }
     };
     for (const u of overview.modelUrls || []) addModelUrl(u);
-    for (const slug of FALLBACK_BR_MODELS) {
-      addModelUrl(
-        `https://www.volvocarsbatonrouge.com/inventory/new/volvo/${slug}?paymenttype=cash&instock=true&intransit=true&inproduction=true`,
-      );
+    if (modelUrls.length === 0) {
+      for (const slug of FALLBACK_BR_MODELS) {
+        addModelUrl(
+          `https://www.volvocarsbatonrouge.com/inventory/new/volvo/${slug}?paymenttype=cash&instock=true&intransit=true&inproduction=true`,
+        );
+      }
     }
 
     const visited = new Set([overview.url]);
     const storeTotal = overview.storeTotal || 0;
     let collectedResults = 0;
+    let blockedError = null;
 
-    for (let i = 0; i < modelUrls.length; i += 1) {
-      if (storeTotal > 0 && collectedResults >= storeTotal) break;
-      const baseUrl = modelUrls[i];
-      if (visited.has(baseUrl)) continue;
-      visited.add(baseUrl);
-      await SLEEP(1200);
-      onProgress(`Baton Rouge: model ${i + 1}/${modelUrls.length}…`);
+    try {
+      for (let i = 0; i < modelUrls.length; i += 1) {
+        if (storeTotal > 0 && collectedResults >= storeTotal) break;
+        const baseUrl = modelUrls[i];
+        if (visited.has(baseUrl)) continue;
+        visited.add(baseUrl);
+        await JITTER_SLEEP();
+        onProgress(`Baton Rouge: model ${i + 1}/${modelUrls.length}…`);
 
-      const page1 = await navigateAndReadTab(tab.id, baseUrl);
-      if (page1.cardCount > 0) pages.push({ url: page1.url, html: page1.html });
-      collectedResults += page1.resultsCount || page1.cardCount || 0;
+        const page1 = await navigateAndReadTab(tab.id, baseUrl);
+        if (page1.cardCount > 0) pages.push({ url: page1.url, html: page1.html });
+        collectedResults += page1.resultsCount || page1.cardCount || 0;
 
-      const cardsPerPage = Math.max(page1.cardCount || 0, 10);
-      const totalPages =
-        page1.resultsCount > cardsPerPage
-          ? Math.min(8, Math.ceil(page1.resultsCount / cardsPerPage))
-          : 1;
-      for (let p = 2; p <= totalPages; p += 1) {
-        const nextUrl = new URL(baseUrl);
-        nextUrl.searchParams.set('page', String(p));
-        const nextStr = nextUrl.toString();
-        if (visited.has(nextStr)) continue;
-        visited.add(nextStr);
-        await SLEEP(1200);
-        onProgress(`Baton Rouge: model ${i + 1}/${modelUrls.length} (p.${p})…`);
-        const nextPage = await navigateAndReadTab(tab.id, nextStr);
-        if (nextPage.cardCount > 0) pages.push({ url: nextPage.url, html: nextPage.html });
-        if (nextPage.cardCount < cardsPerPage) break;
+        const cardsPerPage = Math.max(page1.cardCount || 0, 10);
+        const totalPages =
+          page1.resultsCount > cardsPerPage
+            ? Math.min(8, Math.ceil(page1.resultsCount / cardsPerPage))
+            : 1;
+        for (let p = 2; p <= totalPages; p += 1) {
+          const nextUrl = new URL(baseUrl);
+          nextUrl.searchParams.set('page', String(p));
+          const nextStr = nextUrl.toString();
+          if (visited.has(nextStr)) continue;
+          visited.add(nextStr);
+          await JITTER_SLEEP();
+          onProgress(`Baton Rouge: model ${i + 1}/${modelUrls.length} (p.${p})…`);
+          const nextPage = await navigateAndReadTab(tab.id, nextStr);
+          if (nextPage.cardCount > 0) pages.push({ url: nextPage.url, html: nextPage.html });
+          if (nextPage.cardCount < cardsPerPage) break;
+        }
       }
+    } catch (err) {
+      if (!pages.length) throw err;
+      blockedError = err;
     }
 
     // Put overview last so SRP model cards win over overview JSON-LD while keeping the store-wide total.
-    pages.push({ url: overview.url, html: overview.html });
+    if (!blockedError) pages.push({ url: overview.url, html: overview.html });
 
     onProgress(`Baton Rouge: uploading ${pages.length} page(s)…`);
     const post = await fetch(`${apiBase}/api/capture?site=baton-rouge`, {
@@ -287,9 +302,12 @@ export async function captureBatonRouge(apiBase, onProgress = () => {}) {
     if (!post.ok) {
       throw new Error(body.error || `Baton Rouge capture failed (HTTP ${post.status})`);
     }
+    if (blockedError) {
+      throw new Error(`${blockedError.message} (saved ${pages.length} partial page(s))`);
+    }
     return body;
   } finally {
-    await chrome.tabs.remove(tab.id).catch(() => {});
+    if (createdTab) await chrome.tabs.remove(tab.id).catch(() => {});
   }
 }
 
@@ -310,8 +328,20 @@ export async function captureCurrentTab(apiBase, onProgress = () => {}) {
   onProgress(`Reading ${host}…`);
   const [{ result }] = await chrome.scripting.executeScript({
     target: { tabId: tab.id },
-    func: () => ({ url: window.location.href, html: document.documentElement.outerHTML }),
+    func: () => {
+      const bodyText = document.body?.innerText || '';
+      const blocked =
+        /Access Denied/i.test(document.title) || /errors\.edgesuite\.net/i.test(bodyText);
+      return { url: window.location.href, html: document.documentElement.outerHTML, blocked };
+    },
   });
+  if (result?.blocked) {
+    throw new Error(
+      siteId === 'baton-rouge'
+        ? AKAMAI_BLOCK_MSG
+        : `${host} returned Access Denied — clear site cookies and retry`,
+    );
+  }
 
   onProgress(`Uploading ${siteId}…`);
   const post = await fetch(`${apiBase}/api/capture?site=${siteId}`, {
