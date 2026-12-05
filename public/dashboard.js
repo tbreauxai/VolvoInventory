@@ -536,31 +536,46 @@ function renderInventoryTable(table, rows, emptyText, { showGroup = false } = {}
         textContent: item.msrp != null ? moneyFmt.format(item.msrp) : '—',
       }),
     );
-    row.append(
-      el('td', {
-        className: 'num',
-        textContent: discount != null ? moneyFmt.format(discount) : '—',
-      }),
-    );
-    row.append(
-      el('td', {
-        className: 'num',
-        textContent:
-          item.price != null ? moneyFmt.format(item.price) : item.priceText || '—',
-      }),
-    );
+    const discountTd = el('td', {
+      className: 'num',
+      textContent: discount != null ? moneyFmt.format(discount) : '—',
+    });
+    if (item.offers != null && item.offers > 0) {
+      discountTd.append(
+        el('span', { className: 'sub', textContent: `+${moneyFmt.format(item.offers)} offers` }),
+      );
+    }
+    row.append(discountTd);
+    const priceTd = el('td', {
+      className: 'num',
+      textContent:
+        item.price != null ? moneyFmt.format(item.price) : item.priceText || '—',
+    });
+    if (item.fees != null && item.fees > 0) {
+      priceTd.append(
+        el('span', { className: 'sub', textContent: `incl. ${moneyFmt.format(item.fees)} fee` }),
+      );
+    }
+    row.append(priceTd);
 
     const change = el('td');
     if (item.lastChangeAt) {
       const amount = item.lastPriceDelta;
+      const discountDelta = item.lastDiscountDelta;
       const kind =
         item.lastChangeType === 'PRICE_CHANGED'
           ? amount == null
             ? 'Price'
             : moneyFmt.format(amount)
-          : item.lastChangeType === 'STATUS_CHANGED'
-            ? 'Status'
-            : 'Mileage';
+          : item.lastChangeType === 'DISCOUNT_CHANGED'
+            ? discountDelta == null
+              ? 'Discount'
+              : `Disc ${discountDelta > 0 ? '+' : ''}${moneyFmt.format(discountDelta)}`
+            : item.lastChangeType === 'MSRP_CHANGED'
+              ? 'MSRP'
+              : item.lastChangeType === 'STATUS_CHANGED'
+                ? 'Status'
+                : 'Mileage';
       change.append(kind);
       change.append(
         el('span', {

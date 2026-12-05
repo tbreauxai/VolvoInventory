@@ -5,6 +5,8 @@ export const DEFAULT_SETTINGS = {
   notifyTypes: {
     NEW_LISTING: true,
     PRICE_CHANGED: true,
+    DISCOUNT_CHANGED: true,
+    MSRP_CHANGED: false,
     STATUS_CHANGED: true,
     MILEAGE_CHANGED: false,
     REMOVED_OR_SOLD: false,
@@ -16,6 +18,8 @@ export const DEFAULT_SETTINGS = {
 export const EVENT_TYPE_LABELS = {
   NEW_LISTING: 'New listings',
   PRICE_CHANGED: 'Price drops',
+  DISCOUNT_CHANGED: 'Discount changes',
+  MSRP_CHANGED: 'MSRP changes',
   STATUS_CHANGED: 'In-transit arrivals',
   MILEAGE_CHANGED: 'Mileage changes',
   REMOVED_OR_SOLD: 'Removed or sold',

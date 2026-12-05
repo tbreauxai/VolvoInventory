@@ -66,6 +66,20 @@ function notificationFor(event) {
         ),
       };
     }
+    case 'DISCOUNT_CHANGED':
+      return {
+        title: 'Discount changed',
+        message: truncate(
+          `${title}: ${formatMoney(payload.discountChange?.old)} → ${formatMoney(payload.discountChange?.new)}`,
+        ),
+      };
+    case 'MSRP_CHANGED':
+      return {
+        title: 'MSRP changed',
+        message: truncate(
+          `${title}: ${formatMoney(payload.msrpChange?.old)} → ${formatMoney(payload.msrpChange?.new)}`,
+        ),
+      };
     case 'STATUS_CHANGED':
       return {
         title: 'Arrived on the lot',

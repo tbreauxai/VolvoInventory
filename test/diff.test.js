@@ -157,3 +157,23 @@ test('a price becoming known is not a price-change event', () => {
   });
   assert.equal(result.events.filter((event) => event.type === 'PRICE_CHANGED').length, 0);
 });
+
+test('discount and MSRP changes emit DISCOUNT_CHANGED and MSRP_CHANGED events', () => {
+  const result = computeChanges({
+    current: new Map([['A', record('A', { msrp: 52000, price: 49500, savings: 2500 })]]),
+    previous: [prior('A', { record: { msrp: 51000, price: 50000, savings: 1000 } })],
+    config,
+    now,
+  });
+  const types = result.events.map((event) => event.type);
+  assert.ok(types.includes('PRICE_CHANGED'));
+  assert.ok(types.includes('DISCOUNT_CHANGED'));
+  assert.ok(types.includes('MSRP_CHANGED'));
+  const discEvent = result.events.find((e) => e.type === 'DISCOUNT_CHANGED');
+  assert.equal(discEvent.payload.discountChange.old, 1000);
+  assert.equal(discEvent.payload.discountChange.new, 2500);
+  assert.equal(discEvent.payload.discountChange.delta, 1500);
+  const msrpEvent = result.events.find((e) => e.type === 'MSRP_CHANGED');
+  assert.equal(msrpEvent.payload.msrpChange.old, 51000);
+  assert.equal(msrpEvent.payload.msrpChange.new, 52000);
+});

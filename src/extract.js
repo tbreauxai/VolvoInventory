@@ -26,6 +26,9 @@ export const CANONICAL_FIELDS = [
   'msrp',
   'price',
   'savings',
+  'fees',
+  'offers',
+  'conditionalOffers',
   'status',
   'condition',
   'detailUrl',
@@ -213,19 +216,65 @@ function findPriceEntries(entries, priceConfig, labelMatches) {
   );
 }
 
+function sumPriceEntries(entries, predicate, valueKey) {
+  if (!Array.isArray(entries) || !entries.length) return null;
+  let total = 0;
+  let matched = 0;
+  for (const entry of entries) {
+    if (!entry || !predicate(entry)) continue;
+    const amount = parseMoney(entry[valueKey]);
+    if (amount == null) continue;
+    total += amount;
+    matched += 1;
+  }
+  return matched > 0 ? total : null;
+}
+
 function extractPriceFields(source, priceConfig) {
   const entries = getPath(source, priceConfig.listPath);
   let priceText = null;
   let msrpText = null;
   let savingsText = null;
+  let savingsSum = null;
+  let fees = null;
+  let offers = null;
+  let conditionalOffers = null;
 
   if (Array.isArray(entries)) {
     const priceEntry = pickPriceEntry(entries, priceConfig);
     if (priceEntry) priceText = priceEntry[priceConfig.valueKey];
     const msrpEntry = findPriceEntries(entries, priceConfig, priceConfig.msrpLabelMatches || []);
     if (msrpEntry) msrpText = msrpEntry[priceConfig.valueKey];
-    const savingsEntry = findPriceEntries(entries, priceConfig, priceConfig.savingsLabelMatches || []);
+
+    const savingsLabels = (priceConfig.savingsLabelMatches || []).map((l) => String(l).toLowerCase());
+    const isSavingsEntry = (entry) =>
+      entry.isDiscount === true ||
+      String(entry[priceConfig.typeKey] || '') === '-' ||
+      savingsLabels.includes(String(entry[priceConfig.labelKey] || '').toLowerCase());
+    const savingsEntry = entries.find(isSavingsEntry) || null;
     if (savingsEntry) savingsText = savingsEntry[priceConfig.valueKey];
+    savingsSum = sumPriceEntries(entries, isSavingsEntry, priceConfig.valueKey);
+
+    const feesLabels = (priceConfig.feesLabelMatches || ['Doc & Processing Fees', 'Doc Fee', 'Dealer Fees']).map((l) =>
+      String(l).toLowerCase(),
+    );
+    fees = sumPriceEntries(
+      entries,
+      (entry) =>
+        String(entry[priceConfig.typeClassKey] || '') === 'totalFees' ||
+        feesLabels.includes(String(entry[priceConfig.labelKey] || '').toLowerCase()),
+      priceConfig.valueKey,
+    );
+    offers = sumPriceEntries(
+      entries,
+      (entry) => String(entry[priceConfig.typeKey] || '') === 'SICI',
+      priceConfig.valueKey,
+    );
+    conditionalOffers = sumPriceEntries(
+      entries,
+      (entry) => String(entry[priceConfig.typeKey] || '') === 'SICCI',
+      priceConfig.valueKey,
+    );
   }
 
   if (priceText == null) {
@@ -239,7 +288,7 @@ function extractPriceFields(source, priceConfig) {
   }
 
   const price = parseMoney(priceText);
-  const savings = parseMoney(savingsText);
+  const savings = savingsSum ?? parseMoney(savingsText);
   let msrp = parseMoney(msrpText);
   // A fallback path (Dealer.com's retailPrice feeds both price and MSRP) can hand back the very
   // figure the sale price came from; that is not a list price. Only a label the site printed as
@@ -255,7 +304,10 @@ function extractPriceFields(source, priceConfig) {
     msrp,
     msrpText: msrp != null ? stringOrNull(msrpText) || formatMoney(msrp) : null,
     savings,
-    savingsText: stringOrNull(savingsText),
+    savingsText: savings != null ? formatMoney(savings) : stringOrNull(savingsText),
+    fees,
+    offers,
+    conditionalOffers,
   };
 }
 
@@ -371,6 +423,9 @@ function mapEmbeddedVehicle(item, marker, baseUrl, config) {
     priceText: price.priceText,
     savings: price.savings,
     savingsText: price.savingsText,
+    fees: price.fees,
+    offers: price.offers,
+    conditionalOffers: price.conditionalOffers,
     statusRaw: direct.statusRaw,
     condition: direct.condition,
     detailUrl: absoluteUrl(direct.detailUrl, baseUrl),
@@ -735,6 +790,9 @@ function finalizeVehicle(record, pageUrl, config, warnings) {
     priceText: stringOrNull(record.priceText),
     savings: parseMoney(record.savings),
     savingsText: stringOrNull(record.savingsText),
+    fees: parseMoney(record.fees),
+    offers: parseMoney(record.offers),
+    conditionalOffers: parseMoney(record.conditionalOffers),
     detailUrl: absoluteUrl(record.detailUrl, pageUrl),
     imageUrl: absoluteUrl(record.imageUrl, pageUrl),
     condition: normalizeCondition(record.condition),

@@ -252,11 +252,11 @@ test('csv export carries the app columns and escapes quotes and commas', () => {
   const [header, row, loanerRow] = csv.trim().split('\n');
   assert.equal(
     header,
-    'group,vin,year,make,model,trim,stock,mileage,price,priceText,msrp,discount,firstPrice,priceChangeCount,lastPriceDelta,lastPriceChangeAt,daysSincePriceChange,lastChangeAt,daysSinceChange,daysOnLot,status,condition,firstSeenAt,detailUrl',
+    'group,vin,year,make,model,trim,stock,mileage,price,priceText,msrp,discount,fees,offers,conditionalOffers,firstPrice,priceChangeCount,lastPriceDelta,lastPriceChangeAt,daysSincePriceChange,lastChangeAt,daysSinceChange,daysOnLot,status,condition,firstSeenAt,detailUrl',
   );
   assert.match(
     row,
-    /^new,YV4M22RJ6V1598106,2027,Volvo,XC60,"B5, ""Core""",,8,51994,"\$51,994",54994,3000,49994,1,-1000,/,
+    /^new,YV4M22RJ6V1598106,2027,Volvo,XC60,"B5, ""Core""",,8,51994,"\$51,994",54994,3000,,,,49994,1,-1000,/,
   );
   assert.match(loanerRow, /^loaner,YV4M22RJ6V1598107,2026,Volvo,XC40,B5 Plus,55686,,42319/);
 });
@@ -332,6 +332,38 @@ test('the inventory API returns every list with VIN, mileage and price', async (
     assert.match(csv, /^loaner,YV4M22RJ6V1598203,/m);
   } finally {
     await new Promise((resolve) => server.close(resolve));
+    db.close();
+    cleanDir(dir);
+  }
+});
+
+test('inventoryRow prefers explicit savings for discount even when price includes doc fees', () => {
+  const dir = tempDir();
+  const config = inventoryConfig(dir);
+  const db = openTestDb(config);
+  const vin = 'YV4K92UC3T2903893';
+  try {
+    seed(
+      db,
+      vin,
+      vehicle(vin, {
+        msrp: 46760,
+        price: 45719,
+        savings: 1500,
+        fees: 459,
+        offers: 3500,
+        conditionalOffers: 3000,
+      }),
+    );
+    const inventory = collectInventory({ db, config, now: NOW });
+    const [row] = inventory.new;
+    assert.equal(row.msrp, 46760);
+    assert.equal(row.price, 45719);
+    assert.equal(row.discount, 1500);
+    assert.equal(row.fees, 459);
+    assert.equal(row.offers, 3500);
+    assert.equal(row.conditionalOffers, 3000);
+  } finally {
     db.close();
     cleanDir(dir);
   }

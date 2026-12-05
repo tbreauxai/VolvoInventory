@@ -75,12 +75,34 @@ export function inventoryRow(
       new: numberOrNull(event.payload?.price?.new),
       delta: numberOrNull(event.payload?.price?.delta),
     }));
+  const discountChanges = changes
+    .filter((event) => event.type === 'DISCOUNT_CHANGED')
+    .map((event) => ({
+      at: event.createdAt,
+      old: numberOrNull(event.payload?.discountChange?.old),
+      new: numberOrNull(event.payload?.discountChange?.new),
+      delta: numberOrNull(event.payload?.discountChange?.delta),
+    }));
+  const msrpChanges = changes
+    .filter((event) => event.type === 'MSRP_CHANGED')
+    .map((event) => ({
+      at: event.createdAt,
+      old: numberOrNull(event.payload?.msrpChange?.old),
+      new: numberOrNull(event.payload?.msrpChange?.new),
+      delta: numberOrNull(event.payload?.msrpChange?.delta),
+    }));
   const lastChange = changes.length ? changes[changes.length - 1] : null;
   const lastPriceChange = priceChanges.length ? priceChanges[priceChanges.length - 1] : null;
+  const lastDiscountChange = discountChanges.length ? discountChanges[discountChanges.length - 1] : null;
 
   const price = numberOrNull(record.price);
   const msrp = numberOrNull(record.msrp);
-  const discount = msrp != null && price != null && msrp >= price ? msrp - price : null;
+  const savings = numberOrNull(record.savings);
+  const fees = numberOrNull(record.fees);
+  const offers = numberOrNull(record.offers);
+  const conditionalOffers = numberOrNull(record.conditionalOffers);
+  const discount =
+    savings ?? (msrp != null && price != null && msrp >= price ? msrp - price : null);
 
   return {
     vin: vehicle.vin,
@@ -96,7 +118,11 @@ export function inventoryRow(
     price,
     priceText: stringOrNull(record.priceText),
     msrp,
+    savings,
     discount,
+    fees,
+    offers,
+    conditionalOffers,
     status: stringOrNull(record.status),
     detailUrl: stringOrNull(record.detailUrl),
     sources: Array.isArray(record.sources) ? record.sources : [],
@@ -108,6 +134,12 @@ export function inventoryRow(
     lastPriceChangeAt: lastPriceChange?.at ?? null,
     daysSincePriceChange: daysSince(lastPriceChange?.at, nowMs),
     lastPriceDelta: lastPriceChange?.delta ?? null,
+    discountChanges,
+    discountChangeCount: discountChanges.length,
+    lastDiscountChangeAt: lastDiscountChange?.at ?? null,
+    lastDiscountDelta: lastDiscountChange?.delta ?? null,
+    msrpChanges,
+    msrpChangeCount: msrpChanges.length,
     lastChangeAt: lastChange?.createdAt ?? null,
     lastChangeType: lastChange?.type ?? null,
     daysSinceChange: daysSince(lastChange?.createdAt, nowMs),
@@ -182,6 +214,9 @@ export const CSV_COLUMNS = [
   'priceText',
   'msrp',
   'discount',
+  'fees',
+  'offers',
+  'conditionalOffers',
   'firstPrice',
   'priceChangeCount',
   'lastPriceDelta',

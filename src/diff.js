@@ -4,6 +4,8 @@ export const EVENT_TYPES = [
   'NEW_LISTING',
   'STATUS_CHANGED',
   'PRICE_CHANGED',
+  'DISCOUNT_CHANGED',
+  'MSRP_CHANGED',
   'REMOVED_OR_SOLD',
   'MILEAGE_CHANGED',
   'SCRAPE_FAILED',
@@ -16,10 +18,26 @@ const PRIORITY = {
   SCRAPE_FAILED: 90,
   NEW_LISTING: 80,
   PRICE_CHANGED_DROP: 70,
+  DISCOUNT_CHANGED: 65,
+  MSRP_CHANGED: 55,
   PRICE_CHANGED_RISE: 50,
   REMOVED_OR_SOLD: 40,
   MILEAGE_CHANGED: 20,
 };
+
+function effectiveDiscount(record = {}) {
+  if (typeof record.savings === 'number' && Number.isFinite(record.savings)) return record.savings;
+  if (
+    typeof record.msrp === 'number' &&
+    Number.isFinite(record.msrp) &&
+    typeof record.price === 'number' &&
+    Number.isFinite(record.price) &&
+    record.msrp >= record.price
+  ) {
+    return record.msrp - record.price;
+  }
+  return null;
+}
 
 function basePayload(record) {
   return {
@@ -32,8 +50,15 @@ function basePayload(record) {
     driveline: record.driveline,
     exteriorColor: record.exteriorColor,
     interiorColor: record.interiorColor,
+    price: record.price ?? null,
     priceText: record.priceText,
+    msrp: record.msrp ?? null,
     msrpText: record.msrpText,
+    savings: record.savings ?? null,
+    discount: effectiveDiscount(record),
+    fees: record.fees ?? null,
+    offers: record.offers ?? null,
+    conditionalOffers: record.conditionalOffers ?? null,
     status: record.status,
     mileage: record.mileage,
     sources: record.sources || [],
@@ -137,6 +162,52 @@ export function computeChanges({
         payload: {
           ...basePayload(record),
           price: { old: oldRecord.price, new: record.price, delta, direction },
+        },
+      });
+    }
+
+    const oldDiscount = effectiveDiscount(oldRecord);
+    const newDiscount = effectiveDiscount(record);
+    if (
+      oldDiscount != null &&
+      newDiscount != null &&
+      Math.abs(newDiscount - oldDiscount) >= minPrice
+    ) {
+      const delta = newDiscount - oldDiscount;
+      const direction = delta > 0 ? 'increase' : 'decrease';
+      events.push({
+        vin: record.vin,
+        type: 'DISCOUNT_CHANGED',
+        priority: PRIORITY.DISCOUNT_CHANGED,
+        message: `Discount ${direction} ${formatMoney(Math.abs(delta))}: ${formatMoney(
+          oldDiscount,
+        )} → ${formatMoney(newDiscount)} — ${record.title}`,
+        url: record.detailUrl || oldRecord.detailUrl,
+        payload: {
+          ...basePayload(record),
+          discountChange: { old: oldDiscount, new: newDiscount, delta, direction },
+        },
+      });
+    }
+
+    if (
+      typeof oldRecord.msrp === 'number' &&
+      typeof record.msrp === 'number' &&
+      Math.abs(record.msrp - oldRecord.msrp) >= minPrice
+    ) {
+      const delta = record.msrp - oldRecord.msrp;
+      const direction = delta < 0 ? 'drop' : 'increase';
+      events.push({
+        vin: record.vin,
+        type: 'MSRP_CHANGED',
+        priority: PRIORITY.MSRP_CHANGED,
+        message: `MSRP ${direction} ${formatMoney(Math.abs(delta))}: ${formatMoney(
+          oldRecord.msrp,
+        )} → ${formatMoney(record.msrp)} — ${record.title}`,
+        url: record.detailUrl || oldRecord.detailUrl,
+        payload: {
+          ...basePayload(record),
+          msrpChange: { old: oldRecord.msrp, new: record.msrp, delta, direction },
         },
       });
     }

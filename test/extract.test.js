@@ -109,3 +109,29 @@ test('skeleton cards without a VIN are ignored, not counted as broken rows', () 
   assert.equal(result.layers.dom.invalidVin, 0);
   assert.equal(result.layers.dom.missingVin, 1);
 });
+
+test('extractPriceFields captures Giles savings, doc fees, SICI offers, and SICCI conditional offers', () => {
+  const vehicle = makeVehicle(9);
+  vehicle.pricing = {
+    retailPrice: '$46,760',
+    dprice: [
+      { label: 'MSRP', type: 'MIDDLE', typeClass: 'msrp', value: '$46,760' },
+      { label: 'Savings', type: '-', typeClass: 'AsubBRule', value: '$1,500', isDiscount: true },
+      { label: 'Doc & Processing Fees', type: 'MIDDLE', typeClass: 'totalFees', value: '$459' },
+      { label: 'Giles Price', type: 'TOTAL', typeClass: 'priceAfterFees', value: '$45,719', isFinalPrice: true },
+      { label: 'Offers', type: 'SICI', typeClass: 'SICRule', value: '$1,500' },
+      { label: 'Offers', type: 'SICI', typeClass: 'SICRule', value: '$2,000' },
+      { label: 'Conditional Offers', type: 'SICCI', typeClass: 'SICCRule', value: '$2,000' },
+      { label: 'Conditional Offers', type: 'SICCI', typeClass: 'SICCRule', value: '$1,000' },
+    ],
+  };
+  const result = extractPage(embeddedPage([vehicle]), pageUrl, config);
+  assert.equal(result.vehicles.length, 1);
+  const [v] = result.vehicles;
+  assert.equal(v.msrp, 46760);
+  assert.equal(v.price, 45719);
+  assert.equal(v.savings, 1500);
+  assert.equal(v.fees, 459);
+  assert.equal(v.offers, 3500);
+  assert.equal(v.conditionalOffers, 3000);
+});

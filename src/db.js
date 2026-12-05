@@ -439,7 +439,7 @@ export class WatcherDb {
   inventoryChangeEvents() {
     return this.db
       .prepare(
-        "SELECT * FROM events WHERE type IN ('PRICE_CHANGED', 'STATUS_CHANGED', 'MILEAGE_CHANGED') ORDER BY id ASC",
+        "SELECT * FROM events WHERE type IN ('PRICE_CHANGED', 'DISCOUNT_CHANGED', 'MSRP_CHANGED', 'STATUS_CHANGED', 'MILEAGE_CHANGED') ORDER BY id ASC",
       )
       .all()
       .map(normalizeEvent);

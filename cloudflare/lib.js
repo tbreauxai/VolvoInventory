@@ -136,7 +136,7 @@ export async function buildInventory(env, { siteId = DEFAULT_SITE_ID, now = nowI
     db.prepare('SELECT * FROM vehicles WHERE site_id = ? ORDER BY vin').bind(siteId).all(),
     db
       .prepare(
-        "SELECT * FROM events WHERE site_id = ? AND type IN ('PRICE_CHANGED', 'STATUS_CHANGED', 'MILEAGE_CHANGED') ORDER BY id ASC",
+        "SELECT * FROM events WHERE site_id = ? AND type IN ('PRICE_CHANGED', 'DISCOUNT_CHANGED', 'MSRP_CHANGED', 'STATUS_CHANGED', 'MILEAGE_CHANGED') ORDER BY id ASC",
       )
       .bind(siteId)
       .all(),
