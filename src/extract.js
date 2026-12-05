@@ -237,12 +237,19 @@ function extractPriceFields(source, priceConfig) {
     if (fallback != null) msrpText = fallback;
   }
 
+  const price = parseMoney(priceText);
+  const savings = parseMoney(savingsText);
+  let msrp = parseMoney(msrpText);
+  if (msrp == null && price != null && savings != null && savings > 0) {
+    msrp = price + savings;
+  }
+
   return {
-    price: parseMoney(priceText),
+    price,
     priceText: stringOrNull(priceText),
-    msrp: parseMoney(msrpText),
-    msrpText: stringOrNull(msrpText),
-    savings: parseMoney(savingsText),
+    msrp,
+    msrpText: stringOrNull(msrpText) || (msrp != null ? formatMoney(msrp) : null),
+    savings,
     savingsText: stringOrNull(savingsText),
   };
 }
@@ -1041,7 +1048,14 @@ export function extractPageSrpFast(html, pageUrl, config) {
     const href = /<a\b[^>]*\bhref="([^"]*\/viewdetails\/[^"]*)"/.exec(card)?.[1];
     // The card shows an MSRP-ish panel and the advertised price the CTA uses; the CTA value wins.
     const ctaPrice = /priceValue&quot;:([\d.]+)/.exec(card)?.[1];
-    const summaryPrice = /-price-summary-value"[^>]*>([\d,]+)</.exec(card)?.[1];
+    const summaryPrice =
+      /-price-summary-value"[^>]*>\s*\$?\s*([\d,]+)/.exec(card)?.[1] ||
+      /\bdata-msrp="([\d,.]+)"/i.exec(card)?.[1] ||
+      /msrp&quot;:([\d.]+)/i.exec(card)?.[1] ||
+      /MSRP\b[\s\S]{0,60}?\$\s*([\d,]{4,})/i.exec(card)?.[1];
+    const savingsText =
+      /(?:Dealer\s+Discount|Savings|You\s+Save|Discount)\b[\s\S]{0,60}?\$\s*([\d,]{2,})/i.exec(card)?.[1] ||
+      null;
     const image = /<img\b[^>]*\bsrc="(https:\/\/content\.[^"]+)"/.exec(card)?.[1];
     const condition = /\/viewdetails\/(new|used|certified)\//i.exec(href || '')?.[1] || null;
     const stock =
@@ -1050,13 +1064,22 @@ export function extractPageSrpFast(html, pageUrl, config) {
       /\bStock\s*#?\s*:?\s*(?:<[^>]+>\s*)*([A-Z0-9-]{3,16})/i.exec(card)?.[1] ||
       null;
 
+    const parsedPrice = parseMoney(ctaPrice ?? summaryPrice ?? null);
+    const parsedSavings = parseMoney(savingsText);
+    const parsedMsrp =
+      parseMoney(summaryPrice ?? null) ??
+      (parsedPrice != null && parsedSavings != null && parsedSavings > 0
+        ? parsedPrice + parsedSavings
+        : null);
+
     const finalized = finalizeVehicle(
       {
         vin,
         stock,
         title: title ? normalizeWhitespace(decodeEntities(title)) : null,
-        price: ctaPrice ?? summaryPrice ?? null,
-        msrp: summaryPrice ?? null,
+        price: parsedPrice,
+        msrp: parsedMsrp,
+        savings: parsedSavings,
         condition: condition ? condition[0].toUpperCase() + condition.slice(1).toLowerCase() : null,
         detailUrl: href ?? null,
         imageUrl: image ?? null,

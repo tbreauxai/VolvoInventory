@@ -148,10 +148,10 @@ export const siteConfig = {
           "Price"
         ],
         "displayTypeMatches": ["TOTAL"],
-        "msrpLabelMatches": ["MSRP", "List Price", "Original Price", "Sticker Price"],
+        "msrpLabelMatches": ["MSRP", "Total MSRP", "Base MSRP", "List Price", "Original Price", "Sticker Price", "Retail Price"],
         "savingsLabelMatches": ["Savings", "You Save", "Dealer Discount", "Discount", "Price Reduction"],
         "fallbackPricePaths": ["pricing.retailPrice", "trackingPricing.internetPrice", "trackingPricing.askingPrice"],
-        "fallbackMsrpPaths": ["pricing.retailPrice", "trackingPricing.msrp"]
+        "fallbackMsrpPaths": ["pricing.msrp", "msrp", "pricing.retailPrice", "trackingPricing.msrp"]
       }
     },
     "jsonld": {
