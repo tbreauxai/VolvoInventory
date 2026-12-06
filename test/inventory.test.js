@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { classifyCondition, collectInventory, inventoryCsv } from '../src/inventory.js';
+import { classifyCondition, collectInventory, computeTrimmedMedianDiscount, inventoryCsv } from '../src/inventory.js';
 import { createHttpServer } from '../src/server.js';
 import {
   FakeClient,
@@ -367,4 +367,57 @@ test('inventoryRow prefers explicit savings for discount even when price include
     db.close();
     cleanDir(dir);
   }
+});
+
+test('inventoryRow treats missing or empty stock as In Transit', () => {
+  const dir = tempDir();
+  const config = inventoryConfig(dir);
+  const db = openTestDb(config);
+  const vin = 'YV4K92UC3T2903899';
+  try {
+    seed(
+      db,
+      vin,
+      vehicle(vin, {
+        stock: null,
+        status: 'On The Lot',
+      }),
+    );
+    const inventory = collectInventory({ db, config, now: NOW });
+    const [row] = inventory.new;
+    assert.equal(row.status, 'In Transit');
+  } finally {
+    db.close();
+    cleanDir(dir);
+  }
+});
+
+test('classifyCondition classifies explicit loaner/demo sources directly as loaner', () => {
+  assert.equal(
+    classifyCondition({ condition: 'New', sources: ['bergeron-loaners'] }, { newSourceIds: [] }),
+    'loaner',
+  );
+  assert.equal(
+    classifyCondition({ condition: 'Courtesy Demo', sources: ['all'] }, { newSourceIds: ['new'] }),
+    'loaner',
+  );
+  assert.equal(
+    classifyCondition({ condition: 'New', sources: ['new'] }, { newSourceIds: ['new'] }),
+    'new',
+  );
+});
+
+test('computeTrimmedMedianDiscount trims >3pp outliers iteratively and subtracts allowance', () => {
+  const rows = [
+    { group: 'new', vin: 'V1', msrp: 50000, price: 47500, discount: 2500 },
+    { group: 'new', vin: 'V2', msrp: 50000, price: 47000, discount: 3000 },
+    { group: 'new', vin: 'V3', msrp: 50000, price: 46500, discount: 3500 },
+    { group: 'new', vin: 'V4', msrp: 50000, price: 41000, discount: 9000 },
+    { group: 'loaner', vin: 'V5', msrp: 50000, price: 40000, discount: 10000 },
+  ];
+  const res = computeTrimmedMedianDiscount(rows, { allowance: 1500 });
+  assert.equal(res.n, 3);
+  assert.equal(res.medianPct, 3);
+  assert.equal(res.outliers.length, 1);
+  assert.equal(res.outliers[0].vin, 'V4');
 });

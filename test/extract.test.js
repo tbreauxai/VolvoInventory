@@ -74,6 +74,13 @@ test('data attributes are used before visible DOM text', () => {
   assert.equal(result.vehicles[0].price, 55459);
 });
 
+test('missing or empty stock forces In Transit status', () => {
+  const vehicles = [makeVehicle(15, { stockNumber: '', attributes: [], status: 'live' })];
+  const result = extractPage(embeddedPage(vehicles), pageUrl, config);
+  assert.equal(result.vehicles.length, 1);
+  assert.equal(result.vehicles[0].status, 'In Transit');
+});
+
 test('visible DOM text is the final fallback', () => {
   const vehicles = [makeVehicle(7, { status: 'in_transit', mileage: 14250 })];
   const result = extractPage(domPage(vehicles), pageUrl, config);

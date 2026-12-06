@@ -1,4 +1,4 @@
-const CACHE_NAME = 'volvo-inventory-v4';
+const CACHE_NAME = 'volvo-inventory-v5';
 const SHELL_ASSETS = [
   '/',
   '/dashboard.html',
@@ -34,10 +34,15 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
+  const isHtmlNav =
+    request.mode === 'navigate' ||
+    url.pathname === '/' ||
+    url.pathname.endsWith('.html');
+
   event.respondWith(
-    fetch(request)
+    fetch(isHtmlNav ? new Request(request, { cache: 'no-store' }) : request)
       .then((response) => {
-        if (response.ok) {
+        if (response.ok && !isHtmlNav) {
           const copy = response.clone();
           caches.open(CACHE_NAME).then((cache) => cache.put(request, copy));
         }

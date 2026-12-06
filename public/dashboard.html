@@ -37,6 +37,9 @@
       <nav class="view-tabs" role="tablist" aria-label="Dashboard view">
         <button type="button" class="view-tab" role="tab" aria-selected="true" data-view="manager">Manager</button>
         <button type="button" class="view-tab" role="tab" aria-selected="false" data-view="store">Store Explorer</button>
+        <button type="button" class="view-tab" role="tab" aria-selected="false" data-view="price-log">Price Log</button>
+        <button type="button" class="view-tab" role="tab" aria-selected="false" data-view="sold-log">Sold Log</button>
+        <button type="button" class="view-tab" role="tab" aria-selected="false" data-view="daily">Daily Summary</button>
       </nav>
 
       <section class="hero">
@@ -142,6 +145,21 @@
             </div>
             <div class="manager-compare-grid" id="managerDiscountCompare"></div>
           </div>
+
+          <div class="manager-block">
+            <h3>Typical (Median) Discount % — New Non-Demo</h3>
+            <div class="table-scroll">
+              <table class="inventory-table" id="managerMedianTable" aria-label="Typical median discount by store, year, and model"></table>
+            </div>
+          </div>
+          <div class="manager-block">
+            <h3>Manager Notes</h3>
+            <div class="history-controls">
+              <input type="text" id="managerNoteInput" class="search-input" placeholder="Add a general manager note…" aria-label="General manager note" />
+              <button class="btn btn-primary btn-mini" id="managerNoteAddBtn" type="button">Add note</button>
+            </div>
+            <ul class="timeline-list" id="managerNotesList"></ul>
+          </div>
         </div>
       </section>
 
@@ -160,6 +178,9 @@
         <div class="filters" id="filters" role="tablist" aria-label="Filter events"></div>
         <div class="feed-state" id="feedState" hidden></div>
         <ul class="feed" id="feed"></ul>
+        <div class="feed-more" id="feedMoreWrap" hidden>
+          <button class="btn btn-ghost" id="feedLoadMoreBtn" type="button">Load older events</button>
+        </div>
       </section>
 
       <section class="panel inventory-panel" aria-labelledby="inventoryTitle">
@@ -169,6 +190,8 @@
             <p class="muted" id="inventorySubtitle">New and pre-owned from the last stored sweep.</p>
           </div>
           <div class="panel-actions">
+            <input type="date" id="inventoryDateInput" aria-label="Time-travel inventory date" />
+            <button class="btn btn-ghost" id="feeToggleBtn" type="button">Used price: Fee-inclusive</button>
             <a class="btn btn-ghost" id="inventoryCsv" href="/api/inventory.csv">Download CSV</a>
           </div>
         </div>
@@ -242,6 +265,96 @@
           <h3>API</h3>
           <p class="muted small">The Chrome extension talks only to <code>/api/changes</code> and <code>/api/seen</code>. Same endpoints power this page.</p>
         </section>
+      </div>
+
+      <section class="panel history-panel" id="priceLogView" aria-labelledby="priceLogTitle" hidden>
+        <div class="panel-head">
+          <div>
+            <h2 id="priceLogTitle">All-Time Price Log</h2>
+            <p class="muted">Every recorded price change across all stores, newest first.</p>
+          </div>
+          <div class="panel-actions">
+            <a class="btn btn-ghost" id="priceLogCsvBtn" href="/api/price-log.csv">Download CSV</a>
+          </div>
+        </div>
+        <div class="history-controls">
+          <select id="priceLogSite" aria-label="Store filter">
+            <option value="all">All stores</option>
+            <option value="giles">Giles</option>
+            <option value="baton-rouge">Baton Rouge</option>
+            <option value="bergeron">Bergeron</option>
+          </select>
+          <input type="date" id="priceLogFrom" aria-label="From date" />
+          <input type="date" id="priceLogTo" aria-label="To date" />
+          <input type="search" id="priceLogSearch" class="search-input" placeholder="Stock #, VIN, or model…" aria-label="Search price log" />
+        </div>
+        <div class="table-scroll">
+          <table class="inventory-table" id="priceLogTable" aria-label="All-time price log"></table>
+        </div>
+        <p class="muted small" id="priceLogEmpty" hidden>No price changes match these filters.</p>
+        <div class="history-pager" id="priceLogPager">
+          <button class="btn btn-ghost btn-mini" id="priceLogPrev" type="button">Previous</button>
+          <span class="muted small" id="priceLogPageInfo">—</span>
+          <button class="btn btn-ghost btn-mini" id="priceLogNext" type="button">Next</button>
+        </div>
+      </section>
+
+      <section class="panel history-panel" id="soldLogView" aria-labelledby="soldLogTitle" hidden>
+        <div class="panel-head">
+          <div>
+            <h2 id="soldLogTitle">All-Time Sold Log</h2>
+            <p class="muted">Confirmed removals (2 consecutive clean misses) across all stores.</p>
+          </div>
+          <div class="panel-actions">
+            <a class="btn btn-ghost" id="soldLogCsvBtn" href="/api/sold-log.csv">Download CSV</a>
+          </div>
+        </div>
+        <div class="history-controls">
+          <select id="soldLogSite" aria-label="Store filter">
+            <option value="all">All stores</option>
+            <option value="giles">Giles</option>
+            <option value="baton-rouge">Baton Rouge</option>
+            <option value="bergeron">Bergeron</option>
+          </select>
+          <input type="date" id="soldLogFrom" aria-label="From date" />
+          <input type="date" id="soldLogTo" aria-label="To date" />
+          <input type="search" id="soldLogSearch" class="search-input" placeholder="Stock #, VIN, or model…" aria-label="Search sold log" />
+        </div>
+        <div class="table-scroll">
+          <table class="inventory-table" id="soldLogTable" aria-label="All-time sold log"></table>
+        </div>
+        <p class="muted small" id="soldLogEmpty" hidden>No sold or removed vehicles match these filters.</p>
+        <div class="history-pager" id="soldLogPager">
+          <button class="btn btn-ghost btn-mini" id="soldLogPrev" type="button">Previous</button>
+          <span class="muted small" id="soldLogPageInfo">—</span>
+          <button class="btn btn-ghost btn-mini" id="soldLogNext" type="button">Next</button>
+        </div>
+      </section>
+
+      <section class="panel history-panel" id="dailyView" aria-labelledby="dailyTitle" hidden>
+        <div class="panel-head">
+          <div>
+            <h2 id="dailyTitle">Daily Summary</h2>
+            <p class="muted">Store counts, arrivals, sales, price moves, and median discounts for a date.</p>
+          </div>
+          <div class="panel-actions">
+            <input type="date" id="dailyDateInput" aria-label="Summary date" />
+          </div>
+        </div>
+        <div id="dailyContent"></div>
+      </section>
+
+      <div class="drawer-backdrop" id="vehicleDrawerBackdrop" hidden>
+        <aside class="vehicle-drawer" id="vehicleDrawer" role="dialog" aria-modal="true" aria-labelledby="drawerTitle">
+          <div class="drawer-head">
+            <div>
+              <h2 id="drawerTitle">Vehicle History</h2>
+              <p class="muted small" id="drawerSubtitle">—</p>
+            </div>
+            <button class="btn btn-ghost btn-mini" id="drawerCloseBtn" type="button" aria-label="Close">×</button>
+          </div>
+          <div class="drawer-body" id="drawerBody"></div>
+        </aside>
       </div>
 
       <footer class="footer">

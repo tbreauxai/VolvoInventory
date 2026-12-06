@@ -4,6 +4,8 @@ const EVENT_TYPES = [
   'NEW_LISTING',
   'STATUS_CHANGED',
   'PRICE_CHANGED',
+  'DISCOUNT_CHANGED',
+  'MSRP_CHANGED',
   'REMOVED_OR_SOLD',
   'MILEAGE_CHANGED',
   'SCRAPE_FAILED',
@@ -21,7 +23,11 @@ export async function onRequestGet({ request, env }) {
   const url = new URL(request.url);
   const params = url.searchParams;
 
-  const sinceId = Number(params.get('sinceId') || '');
+  const sinceRaw = params.get('sinceId') ?? params.get('since');
+  const sinceId = sinceRaw != null && sinceRaw !== '' ? Number(sinceRaw) : NaN;
+  const beforeRaw = params.get('beforeId');
+  const beforeId = beforeRaw != null && beforeRaw !== '' ? Number(beforeRaw) : NaN;
+  const offset = Math.max(0, Number(params.get('offset') || 0) || 0);
   const limit = Math.max(1, Math.min(500, Number(params.get('limit') || 100) || 100));
   const types = String(params.get('types') || '')
     .split(',')
@@ -34,6 +40,10 @@ export async function onRequestGet({ request, env }) {
     clauses.push('id > ?');
     binds.push(sinceId);
   }
+  if (Number.isFinite(beforeId)) {
+    clauses.push('id < ?');
+    binds.push(beforeId);
+  }
   if (types.length) {
     clauses.push(`type IN (${types.map(() => '?').join(', ')})`);
     binds.push(...types);
@@ -42,8 +52,8 @@ export async function onRequestGet({ request, env }) {
   if (flag(params, 'unseenOnly')) clauses.push('seen_at IS NULL');
 
   const order = flag(params, 'ascending') ? 'ASC' : 'DESC';
-  const sql = `SELECT * FROM events WHERE ${clauses.join(' AND ')} ORDER BY id ${order} LIMIT ?`;
-  binds.push(limit);
+  const sql = `SELECT * FROM events WHERE ${clauses.join(' AND ')} ORDER BY id ${order} LIMIT ? OFFSET ?`;
+  binds.push(limit, offset);
 
   const rows = await env.DB.prepare(sql).bind(...binds).all();
   const items = rows.results.map(normalizeEvent);

@@ -1,0 +1,610 @@
+import { computeTrimmedMedianDiscount, inventoryRow } from './inventory.js';
+
+function parseJson(raw, fallback) {
+  if (!raw) return fallback;
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return fallback;
+  }
+}
+
+export async function dbAll(db, sql, params = []) {
+  const stmt = db.prepare(sql);
+  if (typeof stmt.bind === 'function') {
+    const res = await stmt.bind(...params).all();
+    return res?.results || [];
+  }
+  return stmt.all(...params);
+}
+
+export async function dbFirst(db, sql, params = []) {
+  const stmt = db.prepare(sql);
+  if (typeof stmt.bind === 'function') {
+    return (await stmt.bind(...params).first()) || null;
+  }
+  return stmt.get(...params) || null;
+}
+
+export async function dbRun(db, sql, params = []) {
+  const stmt = db.prepare(sql);
+  if (typeof stmt.bind === 'function') {
+    return stmt.bind(...params).run();
+  }
+  return stmt.run(...params);
+}
+
+function normalizeDateBound(raw, endOfDay = false) {
+  if (!raw) return null;
+  const s = String(raw).trim();
+  if (!s) return null;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) {
+    return endOfDay ? `${s}T23:59:59.999Z` : `${s}T00:00:00.000Z`;
+  }
+  return s;
+}
+
+export async function queryPriceLog(
+  db,
+  { siteId = 'all', from = null, to = null, q = '', limit = 100, offset = 0, hasSiteColumn = true } = {},
+) {
+  const clauses = ["type = 'PRICE_CHANGED'"];
+  const params = [];
+
+  if (hasSiteColumn && siteId && siteId !== 'all') {
+    clauses.push('site_id = ?');
+    params.push(siteId);
+  }
+  const fromIso = normalizeDateBound(from, false);
+  if (fromIso) {
+    clauses.push('created_at >= ?');
+    params.push(fromIso);
+  }
+  const toIso = normalizeDateBound(to, true);
+  if (toIso) {
+    clauses.push('created_at <= ?');
+    params.push(toIso);
+  }
+  const needle = String(q || '').trim().toLowerCase();
+  if (needle) {
+    clauses.push('(LOWER(vin) LIKE ? OR LOWER(message) LIKE ? OR LOWER(COALESCE(payload_json, \'\')) LIKE ?)');
+    const like = `%${needle}%`;
+    params.push(like, like, like);
+  }
+
+  const safeLimit = Math.max(1, Math.min(500, Number(limit) || 100));
+  const safeOffset = Math.max(0, Number(offset) || 0);
+  const where = clauses.join(' AND ');
+
+  const countRow = await dbFirst(db, `SELECT COUNT(*) AS total FROM events WHERE ${where}`, params);
+  const rows = await dbAll(
+    db,
+    `SELECT * FROM events WHERE ${where} ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?`,
+    [...params, safeLimit, safeOffset],
+  );
+
+  const items = rows.map((row) => {
+    const payload = parseJson(row.payload_json, {});
+    const price = payload.price || {};
+    const oldPrice = price.old != null ? Number(price.old) : null;
+    const newPrice = price.new != null ? Number(price.new) : null;
+    const delta =
+      price.delta != null
+        ? Number(price.delta)
+        : oldPrice != null && newPrice != null
+          ? newPrice - oldPrice
+          : null;
+    const deltaPct =
+      oldPrice != null && oldPrice > 0 && delta != null
+        ? Math.round((delta / oldPrice) * 1000) / 10
+        : null;
+
+    return {
+      id: Number(row.id),
+      siteId: row.site_id || 'giles',
+      vin: row.vin,
+      title:
+        [payload.year, payload.make, payload.model, payload.trim].filter(Boolean).join(' ') ||
+        payload.title ||
+        row.vin,
+      year: payload.year ?? null,
+      make: payload.make ?? null,
+      model: payload.model ?? null,
+      trim: payload.trim ?? null,
+      stock: payload.stock ?? null,
+      oldPrice,
+      newPrice,
+      delta,
+      deltaPct,
+      createdAt: row.created_at,
+      url: row.url || payload.url || null,
+    };
+  });
+
+  return {
+    items,
+    total: Number(countRow?.total || 0),
+    limit: safeLimit,
+    offset: safeOffset,
+  };
+}
+
+export async function querySoldLog(
+  db,
+  { siteId = 'all', from = null, to = null, q = '', limit = 100, offset = 0, hasSiteColumn = true } = {},
+) {
+  const clauses = ['removed_at IS NOT NULL'];
+  const params = [];
+
+  if (hasSiteColumn && siteId && siteId !== 'all') {
+    clauses.push('site_id = ?');
+    params.push(siteId);
+  }
+  const fromIso = normalizeDateBound(from, false);
+  if (fromIso) {
+    clauses.push('removed_at >= ?');
+    params.push(fromIso);
+  }
+  const toIso = normalizeDateBound(to, true);
+  if (toIso) {
+    clauses.push('removed_at <= ?');
+    params.push(toIso);
+  }
+  const needle = String(q || '').trim().toLowerCase();
+  if (needle) {
+    clauses.push('(LOWER(vin) LIKE ? OR LOWER(record_json) LIKE ?)');
+    const like = `%${needle}%`;
+    params.push(like, like);
+  }
+
+  const safeLimit = Math.max(1, Math.min(500, Number(limit) || 100));
+  const safeOffset = Math.max(0, Number(offset) || 0);
+  const where = clauses.join(' AND ');
+
+  const countRow = await dbFirst(db, `SELECT COUNT(*) AS total FROM vehicles WHERE ${where}`, params);
+  const rows = await dbAll(
+    db,
+    `SELECT * FROM vehicles WHERE ${where} ORDER BY removed_at DESC, vin ASC LIMIT ? OFFSET ?`,
+    [...params, safeLimit, safeOffset],
+  );
+
+  const items = rows.map((row) => {
+    const record = parseJson(row.record_json, {});
+    return {
+      siteId: row.site_id || 'giles',
+      vin: row.vin,
+      title:
+        [record.year, record.make, record.model, record.trim].filter(Boolean).join(' ') ||
+        record.title ||
+        row.vin,
+      year: record.year ?? null,
+      make: record.make ?? null,
+      model: record.model ?? null,
+      trim: record.trim ?? null,
+      stock: record.stock ?? null,
+      condition: record.condition ?? null,
+      lastPrice: record.price ?? null,
+      msrp: record.msrp ?? null,
+      firstSeenAt: row.first_seen_at,
+      lastSeenAt: row.last_seen_at,
+      removedAt: row.removed_at,
+      url: record.detailUrl || null,
+    };
+  });
+
+  return {
+    items,
+    total: Number(countRow?.total || 0),
+    limit: safeLimit,
+    offset: safeOffset,
+  };
+}
+
+export async function queryVehicleHistory(
+  db,
+  { siteId = 'giles', vin, hasSiteColumn = true, newSourceIds = ['new'] } = {},
+) {
+  const cleanVin = String(vin || '').trim().toUpperCase();
+  if (!cleanVin) return null;
+
+  const vehicleSql = hasSiteColumn
+    ? 'SELECT * FROM vehicles WHERE site_id = ? AND vin = ?'
+    : 'SELECT * FROM vehicles WHERE vin = ?';
+  const vehicleParams = hasSiteColumn ? [siteId, cleanVin] : [cleanVin];
+  const vehicleRow = await dbFirst(db, vehicleSql, vehicleParams);
+
+  const eventsSql = hasSiteColumn
+    ? 'SELECT * FROM events WHERE site_id = ? AND vin = ? ORDER BY created_at ASC, id ASC'
+    : 'SELECT * FROM events WHERE vin = ? ORDER BY created_at ASC, id ASC';
+  const eventRows = await dbAll(db, eventsSql, vehicleParams);
+
+  const snapshotsSql = hasSiteColumn
+    ? 'SELECT * FROM snapshots WHERE site_id = ? AND vin = ? ORDER BY captured_at ASC, id ASC'
+    : 'SELECT * FROM snapshots WHERE vin = ? ORDER BY captured_at ASC, id ASC';
+  const snapshotRows = await dbAll(db, snapshotsSql, vehicleParams);
+
+  const notesRows = await dbAll(
+    db,
+    'SELECT * FROM notes WHERE site_id = ? AND vin = ? ORDER BY created_at DESC, id DESC',
+    [siteId, cleanVin],
+  );
+  const marketplaceRow = await dbFirst(
+    db,
+    'SELECT * FROM marketplace_listings WHERE site_id = ? AND vin = ?',
+    [siteId, cleanVin],
+  );
+
+  const events = eventRows.map((row) => ({
+    id: Number(row.id),
+    type: row.type,
+    createdAt: row.created_at,
+    message: row.message,
+    url: row.url || null,
+    payload: parseJson(row.payload_json, {}),
+  }));
+
+  const snapshots = snapshotRows.map((row) => {
+    const record = parseJson(row.record_json, {});
+    return {
+      id: Number(row.id),
+      pollId: Number(row.poll_id),
+      capturedAt: row.captured_at,
+      price: row.price != null ? Number(row.price) : record.price ?? null,
+      msrp: row.msrp != null ? Number(row.msrp) : record.msrp ?? null,
+      discount: row.discount != null ? Number(row.discount) : record.discount ?? null,
+      status: row.status ?? (record.stock ? record.status ?? null : 'In Transit'),
+      stock: row.stock ?? record.stock ?? null,
+    };
+  });
+
+  const timeline = [];
+  for (const ev of events) {
+    timeline.push({
+      kind: 'event',
+      at: ev.createdAt,
+      type: ev.type,
+      message: ev.message,
+      payload: ev.payload,
+    });
+  }
+  let prevSnap = null;
+  for (const snap of snapshots) {
+    const changed =
+      !prevSnap || prevSnap.price !== snap.price || prevSnap.status !== snap.status || prevSnap.stock !== snap.stock;
+    if (changed) {
+      timeline.push({
+        kind: 'snapshot',
+        at: snap.capturedAt,
+        price: snap.price,
+        msrp: snap.msrp,
+        discount: snap.discount,
+        status: snap.status,
+        stock: snap.stock,
+      });
+      prevSnap = snap;
+    }
+  }
+  timeline.sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
+
+  let vehicle = null;
+  if (vehicleRow) {
+    const shaped = inventoryRow(
+      {
+        vin: vehicleRow.vin,
+        firstSeenAt: vehicleRow.first_seen_at,
+        lastSeenAt: vehicleRow.last_seen_at,
+        removedAt: vehicleRow.removed_at,
+        record: parseJson(vehicleRow.record_json, {}),
+      },
+      { newSourceIds, changes: events },
+    );
+    vehicle = { ...shaped, removedAt: vehicleRow.removed_at || null };
+  }
+
+  return {
+    ok: true,
+    siteId,
+    vin: cleanVin,
+    vehicle,
+    events,
+    snapshots,
+    timeline,
+    notes: notesRows.map((n) => ({
+      id: Number(n.id),
+      siteId: n.site_id,
+      vin: n.vin,
+      body: n.body,
+      createdAt: n.created_at,
+      updatedAt: n.updated_at,
+    })),
+    marketplace: marketplaceRow
+      ? {
+          siteId: marketplaceRow.site_id,
+          vin: marketplaceRow.vin,
+          fbPrice: marketplaceRow.fb_price != null ? Number(marketplaceRow.fb_price) : null,
+          fbUrl: marketplaceRow.fb_url || null,
+          updatedAt: marketplaceRow.updated_at,
+        }
+      : null,
+  };
+}
+
+export async function queryDailySummary(
+  db,
+  { date, sites = [{ id: 'giles', shortLabel: 'Giles', allowanceDeduction: 0 }], hasSiteColumn = true } = {},
+) {
+  const day = /^\d{4}-\d{2}-\d{2}$/.test(String(date || ''))
+    ? String(date)
+    : new Date().toISOString().slice(0, 10);
+  const startIso = `${day}T00:00:00.000Z`;
+  const endIso = `${day}T23:59:59.999Z`;
+
+  const eventRows = await dbAll(
+    db,
+    'SELECT * FROM events WHERE created_at >= ? AND created_at <= ? ORDER BY created_at DESC, id DESC',
+    [startIso, endIso],
+  );
+  const events = eventRows.map((row) => ({
+    id: Number(row.id),
+    siteId: row.site_id || 'giles',
+    vin: row.vin,
+    type: row.type,
+    createdAt: row.created_at,
+    message: row.message,
+    url: row.url || null,
+    payload: parseJson(row.payload_json, {}),
+  }));
+
+  const arrivals = events.filter((e) => e.type === 'NEW_LISTING');
+  const sold = events.filter((e) => e.type === 'REMOVED_OR_SOLD');
+  const priceChanges = events.filter((e) => e.type === 'PRICE_CHANGED');
+
+  const storeCounts = [];
+  const medianDiscounts = [];
+  const stalePreOwned = [];
+
+  for (const site of sites) {
+    if (!hasSiteColumn && site.id !== 'giles') continue;
+    const snapRows = hasSiteColumn
+      ? await dbAll(
+          db,
+          `SELECT * FROM snapshots WHERE site_id = ? AND day_key = ?
+           AND id IN (SELECT MAX(id) FROM snapshots WHERE site_id = ? AND day_key = ? GROUP BY vin)`,
+          [site.id, day, site.id, day],
+        )
+      : await dbAll(
+          db,
+          `SELECT * FROM snapshots WHERE substr(captured_at, 1, 10) = ?
+           AND id IN (SELECT MAX(id) FROM snapshots WHERE substr(captured_at, 1, 10) = ? GROUP BY vin)`,
+          [day, day],
+        );
+
+    let rows = snapRows.map((row) =>
+      inventoryRow(
+        {
+          vin: row.vin,
+          firstSeenAt: row.captured_at,
+          lastSeenAt: row.captured_at,
+          record: parseJson(row.record_json, {}),
+        },
+        { newSourceIds: site.newSourceIds || ['new'], nowMs: Date.parse(endIso) },
+      ),
+    );
+
+    if (!rows.length && day === new Date().toISOString().slice(0, 10)) {
+      const vehRows = hasSiteColumn
+        ? await dbAll(db, 'SELECT * FROM vehicles WHERE site_id = ? AND removed_at IS NULL', [site.id])
+        : await dbAll(db, 'SELECT * FROM vehicles WHERE removed_at IS NULL', []);
+      rows = vehRows.map((row) =>
+        inventoryRow(
+          {
+            vin: row.vin,
+            firstSeenAt: row.first_seen_at,
+            lastSeenAt: row.last_seen_at,
+            record: parseJson(row.record_json, {}),
+          },
+          { newSourceIds: site.newSourceIds || ['new'], nowMs: Date.parse(endIso) },
+        ),
+      );
+    }
+
+    const newRows = rows.filter((r) => r.group === 'new');
+    const loanerRows = rows.filter((r) => r.group === 'loaner');
+    const preOwnedRows = rows.filter((r) => r.group === 'pre-owned');
+    const inTransitCount = rows.filter((r) => r.status === 'In Transit').length;
+
+    storeCounts.push({
+      siteId: site.id,
+      label: site.shortLabel || site.id,
+      total: rows.length,
+      new: newRows.length,
+      loaner: loanerRows.length,
+      preOwned: preOwnedRows.length,
+      inTransit: inTransitCount,
+    });
+
+    for (const year of [2026, 2027]) {
+      for (const model of ['XC40', 'XC60', 'XC90']) {
+        const pool = newRows.filter(
+          (r) => Number(r.year) === year && String(r.model || '').toUpperCase().includes(model),
+        );
+        const stats = computeTrimmedMedianDiscount(pool, { allowance: site.allowanceDeduction || 0 });
+        medianDiscounts.push({
+          siteId: site.id,
+          label: site.shortLabel || site.id,
+          year,
+          model,
+          ...stats,
+        });
+      }
+    }
+
+    if (site.id === 'giles') {
+      for (const r of preOwnedRows) {
+        if ((r.daysOnLot ?? 0) >= 6) stalePreOwned.push(r);
+      }
+    }
+  }
+
+  return {
+    ok: true,
+    date: day,
+    storeCounts,
+    arrivals,
+    sold,
+    priceChanges: {
+      giles: priceChanges.filter((e) => e.siteId === 'giles'),
+      competitors: priceChanges.filter((e) => e.siteId !== 'giles'),
+    },
+    medianDiscounts,
+    stalePreOwned,
+  };
+}
+
+export async function buildInventoryAtDate(
+  db,
+  { siteId = 'giles', date, newSourceIds = ['new'], hasSiteColumn = true } = {},
+) {
+  const day = String(date || '').slice(0, 10);
+  const rows = hasSiteColumn
+    ? await dbAll(
+        db,
+        `SELECT * FROM snapshots WHERE site_id = ? AND day_key <= ?
+         AND id IN (SELECT MAX(id) FROM snapshots WHERE site_id = ? AND day_key <= ? GROUP BY vin)
+         AND day_key = ?`,
+        [siteId, day, siteId, day, day],
+      )
+    : await dbAll(
+        db,
+        `SELECT * FROM snapshots WHERE substr(captured_at, 1, 10) = ?
+         AND id IN (SELECT MAX(id) FROM snapshots WHERE substr(captured_at, 1, 10) = ? GROUP BY vin)`,
+        [day, day],
+      );
+
+  const shaped = rows.map((row) =>
+    inventoryRow(
+      {
+        vin: row.vin,
+        firstSeenAt: row.captured_at,
+        lastSeenAt: row.captured_at,
+        record: parseJson(row.record_json, {}),
+      },
+      { newSourceIds, nowMs: Date.parse(`${day}T23:59:59.999Z`) },
+    ),
+  );
+
+  const newVehicles = shaped.filter((r) => r.group === 'new');
+  const loaners = shaped.filter((r) => r.group === 'loaner');
+  const preOwned = shaped.filter((r) => r.group === 'pre-owned');
+  const unknown = shaped.filter((r) => r.group === 'unknown');
+
+  return {
+    siteId,
+    date: day,
+    generatedAt: new Date().toISOString(),
+    counts: {
+      total: shaped.length,
+      new: newVehicles.length,
+      loaner: loaners.length,
+      preOwned: preOwned.length,
+      unknown: unknown.length,
+    },
+    new: newVehicles,
+    loaner: loaners,
+    preOwned,
+    unknown,
+  };
+}
+
+export async function listNotes(db, { siteId = 'giles', vin = null } = {}) {
+  const rows = vin
+    ? await dbAll(db, 'SELECT * FROM notes WHERE site_id = ? AND vin = ? ORDER BY created_at DESC, id DESC', [
+        siteId,
+        String(vin).trim().toUpperCase(),
+      ])
+    : await dbAll(db, 'SELECT * FROM notes WHERE site_id = ? AND vin IS NULL ORDER BY created_at DESC, id DESC', [
+        siteId,
+      ]);
+  return rows.map((r) => ({
+    id: Number(r.id),
+    siteId: r.site_id,
+    vin: r.vin || null,
+    body: r.body,
+    createdAt: r.created_at,
+    updatedAt: r.updated_at,
+  }));
+}
+
+export async function addNote(db, { siteId = 'giles', vin = null, body }) {
+  const now = new Date().toISOString();
+  const cleanVin = vin ? String(vin).trim().toUpperCase() : null;
+  await dbRun(
+    db,
+    'INSERT INTO notes (site_id, vin, body, created_at, updated_at) VALUES (?, ?, ?, ?, ?)',
+    [siteId, cleanVin, String(body).trim(), now, now],
+  );
+  return listNotes(db, { siteId, vin: cleanVin });
+}
+
+export async function removeNote(db, { id, siteId = 'giles' }) {
+  await dbRun(db, 'DELETE FROM notes WHERE id = ? AND site_id = ?', [Number(id), siteId]);
+}
+
+export async function listMarketplace(db, { siteId = 'giles' } = {}) {
+  const rows = await dbAll(db, 'SELECT * FROM marketplace_listings WHERE site_id = ? ORDER BY updated_at DESC', [
+    siteId,
+  ]);
+  return rows.map((r) => ({
+    siteId: r.site_id,
+    vin: r.vin,
+    fbPrice: r.fb_price != null ? Number(r.fb_price) : null,
+    fbUrl: r.fb_url || null,
+    updatedAt: r.updated_at,
+  }));
+}
+
+export async function upsertMarketplace(db, { siteId = 'giles', vin, fbPrice = null, fbUrl = null }) {
+  const now = new Date().toISOString();
+  const cleanVin = String(vin).trim().toUpperCase();
+  await dbRun(
+    db,
+    `INSERT INTO marketplace_listings (site_id, vin, fb_price, fb_url, updated_at)
+     VALUES (?, ?, ?, ?, ?)
+     ON CONFLICT(site_id, vin) DO UPDATE SET
+       fb_price = excluded.fb_price,
+       fb_url = excluded.fb_url,
+       updated_at = excluded.updated_at`,
+    [siteId, cleanVin, fbPrice != null ? Number(fbPrice) : null, fbUrl || null, now],
+  );
+}
+
+export async function removeMarketplace(db, { siteId = 'giles', vin }) {
+  await dbRun(db, 'DELETE FROM marketplace_listings WHERE site_id = ? AND vin = ?', [
+    siteId,
+    String(vin).trim().toUpperCase(),
+  ]);
+}
+
+function csvCell(value) {
+  if (value === null || value === undefined) return '';
+  const text = String(value);
+  return /[",\n\r]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+}
+
+export function priceLogCsv(items) {
+  const headers = ['createdAt', 'siteId', 'vin', 'title', 'stock', 'oldPrice', 'newPrice', 'delta', 'deltaPct', 'url'];
+  const lines = [headers.join(',')];
+  for (const item of items || []) {
+    lines.push(headers.map((h) => csvCell(item[h])).join(','));
+  }
+  return `${lines.join('\r\n')}\r\n`;
+}
+
+export function soldLogCsv(items) {
+  const headers = ['removedAt', 'siteId', 'vin', 'title', 'stock', 'condition', 'lastPrice', 'msrp', 'firstSeenAt', 'lastSeenAt', 'url'];
+  const lines = [headers.join(',')];
+  for (const item of items || []) {
+    lines.push(headers.map((h) => csvCell(item[h])).join(','));
+  }
+  return `${lines.join('\r\n')}\r\n`;
+}

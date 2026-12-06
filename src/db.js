@@ -77,6 +77,25 @@ CREATE TABLE IF NOT EXISTS meta (
   key TEXT PRIMARY KEY,
   value TEXT
 );
+
+CREATE TABLE IF NOT EXISTS notes (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  site_id TEXT NOT NULL DEFAULT 'giles',
+  vin TEXT,
+  body TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS notes_site_vin ON notes(site_id, vin, created_at);
+
+CREATE TABLE IF NOT EXISTS marketplace_listings (
+  site_id TEXT NOT NULL DEFAULT 'giles',
+  vin TEXT NOT NULL,
+  fb_price REAL,
+  fb_url TEXT,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (site_id, vin)
+);
 `;
 
 function toNumber(value) {
@@ -411,7 +430,9 @@ export class WatcherDb {
 
   listEvents({
     sinceId = null,
+    beforeId = null,
     limit = 100,
+    offset = 0,
     types = null,
     includeDismissed = false,
     unseenOnly = false,
@@ -423,14 +444,18 @@ export class WatcherDb {
       sql += ' AND id > ?';
       params.push(sinceId);
     }
+    if (beforeId != null) {
+      sql += ' AND id < ?';
+      params.push(beforeId);
+    }
     if (types && types.length) {
       sql += ` AND type IN (${types.map(() => '?').join(', ')})`;
       params.push(...types);
     }
     if (!includeDismissed) sql += ' AND dismissed_at IS NULL';
     if (unseenOnly) sql += ' AND seen_at IS NULL';
-    sql += ` ORDER BY id ${ascending ? 'ASC' : 'DESC'} LIMIT ?`;
-    params.push(Math.max(1, Math.min(500, Number(limit) || 100)));
+    sql += ` ORDER BY id ${ascending ? 'ASC' : 'DESC'} LIMIT ? OFFSET ?`;
+    params.push(Math.max(1, Math.min(500, Number(limit) || 100)), Math.max(0, Number(offset) || 0));
     return this.db.prepare(sql).all(...params).map(normalizeEvent);
   }
 

@@ -1235,3 +1235,44 @@ test('GET /api/inventory?site=<id> returns counts.new, counts.loaner, and discou
     fixture.cleanup();
   }
 });
+
+test('capture deduplicates repeated page URLs and records dedupe diagnostics', async () => {
+  const fixture = createFixture();
+  try {
+    const html = brPage([
+      {
+        '@context': 'https://schema.org',
+        '@type': 'Vehicle',
+        vehicleIdentificationNumber: 'YV4K92UC3T2903895',
+        name: '2027 Volvo XC60 B5 Plus',
+        offers: { '@type': 'Offer', price: 51000, highPrice: 54000 },
+      },
+    ]);
+    const pageUrl = 'https://www.volvocarsbatonrouge.com/inventory/new/volvo/xc60';
+    const response = await captureRoute({
+      request: new Request('https://dash.test/api/capture?site=baton-rouge', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          pages: [
+            { url: pageUrl, html },
+            { url: pageUrl, html },
+          ],
+        }),
+      }),
+      env: fixture.env,
+    });
+    assert.equal(response.status, 200);
+    const body = await response.json();
+    assert.equal(body.total, 1);
+
+    const poll = fixture.sqlite
+      .prepare("SELECT notes_json FROM polls WHERE site_id = 'baton-rouge' ORDER BY id DESC LIMIT 1")
+      .get();
+    const notes = JSON.parse(poll.notes_json);
+    assert.equal(notes.capture.dedupe.duplicatePages, 1);
+    assert.equal(notes.capture.dedupe.uniqueVins, 1);
+  } finally {
+    fixture.cleanup();
+  }
+});

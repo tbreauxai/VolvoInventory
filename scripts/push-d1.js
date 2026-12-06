@@ -115,7 +115,55 @@ function readLocal(dbPath) {
 
     const snapshotCount = toNumber(db.prepare('SELECT COUNT(*) AS count FROM snapshots').get().count) ?? 0;
 
-    return { polls, vehicles, events, firstPrices, snapshotCount };
+    // Compact snapshots for D1: keep the latest snapshot per (day_key, vin) plus any
+    // snapshot where price or status changed from the prior snapshot for that VIN.
+    const rawSnapshots = db
+      .prepare('SELECT id, poll_id, vin, captured_at, record_json FROM snapshots ORDER BY vin, id')
+      .all();
+    const byVinDay = new Map();
+    const changedIds = new Set();
+    const prevByVin = new Map();
+    for (const row of rawSnapshots) {
+      let record = {};
+      try {
+        record = JSON.parse(row.record_json || '{}');
+      } catch {
+        record = {};
+      }
+      const dayKey = String(row.captured_at || '').slice(0, 10);
+      const id = toNumber(row.id);
+      const price = record.price ?? null;
+      const status = record.stock ? record.status ?? null : 'In Transit';
+      const prev = prevByVin.get(row.vin);
+      if (prev && (prev.price !== price || prev.status !== status)) {
+        changedIds.add(id);
+      }
+      prevByVin.set(row.vin, { price, status });
+      const discount =
+        record.discount ??
+        (record.msrp != null && price != null && record.msrp >= price ? record.msrp - price : null);
+      const item = {
+        id,
+        poll_id: toNumber(row.poll_id),
+        vin: row.vin,
+        captured_at: row.captured_at,
+        day_key: dayKey,
+        price,
+        msrp: record.msrp ?? null,
+        discount,
+        status,
+        condition: record.condition ?? null,
+        stock: record.stock ?? null,
+        record_json: row.record_json,
+      };
+      byVinDay.set(`${row.vin}:${dayKey}`, item);
+      if (changedIds.has(id)) {
+        byVinDay.set(`${row.vin}:${dayKey}:chg:${id}`, item);
+      }
+    }
+    const snapshots = [...byVinDay.values()].sort((a, b) => a.id - b.id);
+
+    return { polls, vehicles, events, firstPrices, snapshots, snapshotCount };
   } finally {
     db.close();
   }
@@ -162,7 +210,7 @@ async function main() {
 
   console.log(
     `push-d1: ${data.vehicles.length} vehicles, ${data.events.length} events, ${data.polls.length} polls, ` +
-      `${data.firstPrices.length} first prices, ${data.snapshotCount} snapshots (local)`,
+      `${data.firstPrices.length} first prices, ${data.snapshots.length}/${data.snapshotCount} snapshots (local)`,
   );
 
   if (dryRun) {
@@ -185,7 +233,7 @@ async function main() {
     );
   }
 
-  for (const table of ['events', 'first_prices', 'vehicles', 'polls']) {
+  for (const table of ['snapshots', 'events', 'first_prices', 'vehicles', 'polls']) {
     await d1Fetch({ ...client, sql: `DELETE FROM ${table} WHERE site_id = ?`, params: [SITE_ID] });
   }
 
@@ -227,6 +275,12 @@ async function main() {
     'first_prices',
     ['site_id', 'vin', 'price'],
     data.firstPrices.map((row) => ({ site_id: SITE_ID, ...row })),
+  );
+  await insertRows(
+    client,
+    'snapshots',
+    ['site_id', 'id', 'poll_id', 'vin', 'captured_at', 'day_key', 'price', 'msrp', 'discount', 'status', 'condition', 'stock', 'record_json'],
+    data.snapshots.map((row) => ({ site_id: SITE_ID, ...row })),
   );
 
   const meta = [

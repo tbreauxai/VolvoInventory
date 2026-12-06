@@ -103,6 +103,9 @@ export async function ingestCapture({
   const current = new Map();
   const pageReports = [];
   const errors = [];
+  const seenPageUrls = new Set();
+  let duplicatePages = 0;
+  let rawParsedCount = 0;
   // Dealer.com publishes a real store total (`WIS.pageInfo.totalCount`). A schema.org ItemList
   // only counts what that render happened to include: Baton Rouge serves 7 rows but advertises
   // 80 new cars, so its count can never authorize removals.
@@ -112,6 +115,11 @@ export async function ingestCapture({
 
   for (const page of pages || []) {
     const pageUrl = page.url || siteConfig.site.baseUrl;
+    if (seenPageUrls.has(pageUrl)) {
+      duplicatePages += 1;
+      continue;
+    }
+    seenPageUrls.add(pageUrl);
     // Dealer.com stores ship the listing as an embedded payload (Bergeron); other platforms
     // publish schema.org Vehicle JSON-LD instead (Baton Rouge, on Team Velocity).
     const parsed =
@@ -143,6 +151,7 @@ export async function ingestCapture({
       errors.push({ url: pageUrl, kind: 'EmptyPage', message: 'Captured page contained no vehicles' });
       continue;
     }
+    rawParsedCount += parsed.vehicles.length;
     for (const vehicle of parsed.vehicles) mergeRecord(current, vehicle, 'capture');
   }
 
@@ -164,7 +173,27 @@ export async function ingestCapture({
       : namedTotal != null && namedTotal >= (totals.storeWide ?? 0)
         ? 'requested'
         : 'page-declared';
-  const notes = { capture: { pages: pageReports, errors, totalCount, totalSource, pageSize } };
+  const dedupe = {
+    rawParsedCount,
+    uniqueVins: current.size,
+    duplicateVins: Math.max(0, rawParsedCount - current.size),
+    duplicatePages,
+  };
+  const anomaly =
+    totalCount != null && current.size > totalCount * 1.25
+      ? { reason: 'count-spike', current: current.size, declaredTotal: totalCount }
+      : null;
+  const notes = {
+    capture: {
+      pages: pageReports,
+      errors,
+      totalCount,
+      totalSource,
+      pageSize,
+      dedupe,
+      ...(anomaly ? { anomaly } : {}),
+    },
+  };
 
   if (current.size === 0 || invalidVin > 0) {
     const reasons = [];
@@ -259,8 +288,21 @@ export async function ingestCapture({
   const snapRow = await db.prepare('SELECT value FROM meta WHERE key = ?').bind(snapshotKey).first();
   const nextSnapCount = (snapRow ? Number(snapRow.value) || 0 : 0) + diff.sightings.length;
 
+  const snapIdRow = await db
+    .prepare('SELECT COALESCE(MAX(id), 0) AS max_id FROM snapshots WHERE site_id = ?')
+    .bind(siteId)
+    .first();
+  let nextSnapshotId = (snapIdRow ? Number(snapIdRow.max_id) : 0) + 1;
+  const dayKey = String(now).slice(0, 10);
+
   const stmts = [];
   for (const record of diff.sightings) {
+    const recordJson = JSON.stringify(record);
+    const effectiveDiscount =
+      record.discount ??
+      (record.msrp != null && record.price != null && record.msrp >= record.price
+        ? record.msrp - record.price
+        : null);
     stmts.push(
       db
         .prepare(
@@ -273,7 +315,27 @@ export async function ingestCapture({
              removed_at = NULL,
              record_json = excluded.record_json`,
         )
-        .bind(siteId, record.vin, now, now, pollId, JSON.stringify(record)),
+        .bind(siteId, record.vin, now, now, pollId, recordJson),
+      db
+        .prepare(
+          `INSERT INTO snapshots (site_id, id, poll_id, vin, captured_at, day_key, price, msrp, discount, status, condition, stock, record_json)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .bind(
+          siteId,
+          nextSnapshotId++,
+          pollId,
+          record.vin,
+          now,
+          dayKey,
+          record.price ?? null,
+          record.msrp ?? null,
+          effectiveDiscount,
+          record.stock ? record.status ?? null : 'In Transit',
+          record.condition ?? null,
+          record.stock ?? null,
+          recordJson,
+        ),
     );
     if (record.price != null) {
       stmts.push(

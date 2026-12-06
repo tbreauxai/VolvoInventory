@@ -978,6 +978,9 @@ export function extractPage(html, pageUrl, config) {
   }
 
   const vehicles = [...merged.values()];
+  for (const vehicle of vehicles) {
+    if (!vehicle.stock) vehicle.status = 'In Transit';
+  }
   const embeddedLayer = layerResults.find((layer) => layer.name === 'embedded');
   let pageInfo = embeddedLayer?.pageInfo || null;
   if (!pageInfo?.totalCount) pageInfo = extractPageInfoText($, config, vehicles);
@@ -1037,6 +1040,9 @@ export function extractPageEmbeddedFast(html, pageUrl, config) {
                 });
               }
               const vehicles = [...merged.values()];
+  for (const vehicle of vehicles) {
+    if (!vehicle.stock) vehicle.status = 'In Transit';
+  }
               const pageInfo = {
                 // Dealer.com advertises the store total, so this may authorize removals.
                 totalCountTrusted: true,
@@ -1187,6 +1193,9 @@ export function extractPageSrpFast(html, pageUrl, config) {
   }
 
   const vehicles = [...merged.values()];
+  for (const vehicle of vehicles) {
+    if (!vehicle.stock) vehicle.status = 'In Transit';
+  }
   if (!vehicles.length) return null;
 
   // "Results: 13 Vehicles" is the size of this filtered listing, so it can authorize removals
@@ -1281,6 +1290,9 @@ export function extractPageJsonLdFast(html, pageUrl, config) {
   for (const block of blocks) walk(block, 0);
 
   const vehicles = [...merged.values()];
+  for (const vehicle of vehicles) {
+    if (!vehicle.stock) vehicle.status = 'In Transit';
+  }
   // An overview page may state the store total without listing a single car, so it still counts.
   if (!vehicles.length && declaredTotal == null) return null;
 

@@ -337,7 +337,8 @@ export const siteRegistry = {
       "baseUrl": "https://www.gilesvolvocars.com",
       "method": "crawl",
       "status": "live",
-      "newSourceIds": ["new"]
+      "newSourceIds": ["new"],
+      "allowanceDeduction": 0
     },
     {
       "id": "baton-rouge",
@@ -348,6 +349,8 @@ export const siteRegistry = {
       "method": "capture",
       "status": "blocked",
       "newSourceIds": [],
+      "allowanceDeduction": 1500,
+      "loanerUrl": "https://www.volvocarsbatonrouge.com/inventory/used/volvo?bodyType=loaner",
       "note": "Akamai answers 403 to datacenter IPs, so this store is collected by browser capture rather than a server-side crawl."
     },
     {
@@ -359,6 +362,8 @@ export const siteRegistry = {
       "method": "capture",
       "status": "blocked",
       "newSourceIds": [],
+      "allowanceDeduction": 1500,
+      "loanerUrl": "https://www.bergeronvolvocars.com/used-inventory/index.htm?account=bergeronvolvovcna&status=Loaner",
       "note": "Akamai answers 429 to datacenter IPs, so this store is collected by browser capture rather than a server-side crawl."
     }
   ]

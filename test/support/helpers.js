@@ -109,16 +109,20 @@ export function embeddedPage(vehicles, options = {}) {
 
   const cards = withDomCards
     ? vehicles
-        .map(
-          (vehicle) => `
-    <li class="vehicle-card" data-vin="${vehicle.vin}">
+        .map((vehicle) => {
+          const stock =
+            vehicle.stockNumber ??
+            vehicle.attributes?.find((attr) => attr.name === 'stockNumber')?.value ??
+            '';
+          return `
+    <li class="vehicle-card" data-vin="${vehicle.vin}"${stock ? ` data-stock="${stock}"` : ''}>
       <h3 class="vehicle-card-title">${vehicle.title.join(' ')}</h3>
       <span class="vehicle-card-price">${vehicle.pricing.dprice.at(-1).value}</span>
       <span class="mileage">${vehicle.mileage || ''}</span>
       <span class="vehicle-status">${vehicle.status === 'in_transit' ? 'In Transit' : 'On The Lot'}</span>
       <a href="${vehicle.link}">Details</a>
-    </li>`,
-        )
+    </li>`;
+        })
         .join('\n')
     : '<div class="vehicle-card"><span class="skeleton">Loading</span></div>';
 

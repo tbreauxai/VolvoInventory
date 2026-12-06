@@ -3,6 +3,21 @@ import http from 'node:http';
 import path from 'node:path';
 import { EVENT_TYPES } from './diff.js';
 import { collectInventory, inventoryCsv } from './inventory.js';
+import {
+  addNote,
+  buildInventoryAtDate,
+  listMarketplace,
+  listNotes,
+  priceLogCsv,
+  queryDailySummary,
+  queryPriceLog,
+  querySoldLog,
+  queryVehicleHistory,
+  removeMarketplace,
+  removeNote,
+  soldLogCsv,
+  upsertMarketplace,
+} from './history.js';
 import { readRawPage } from './raw.js';
 import { clamp, nowIso } from './util.js';
 
@@ -94,8 +109,11 @@ export function createHttpServer({ config, logger, db, scheduler, client }) {
 
     try {
       if (url.pathname === '/api/changes' && method === 'GET') {
-        const sinceRaw = url.searchParams.get('since');
+        const sinceRaw = url.searchParams.get('since') ?? url.searchParams.get('sinceId');
         const sinceId = sinceRaw != null && sinceRaw !== '' ? Number(sinceRaw) : null;
+        const beforeRaw = url.searchParams.get('beforeId');
+        const beforeId = beforeRaw != null && beforeRaw !== '' ? Number(beforeRaw) : null;
+        const offset = Math.max(0, Number(url.searchParams.get('offset') || 0) || 0);
         const types = (url.searchParams.get('types') || '')
           .split(',')
           .map((type) => type.trim().toUpperCase())
@@ -103,7 +121,9 @@ export function createHttpServer({ config, logger, db, scheduler, client }) {
         const limit = clamp(Number(url.searchParams.get('limit') || 100), 1, 500);
         const items = db.listEvents({
           sinceId: Number.isFinite(sinceId) ? sinceId : null,
+          beforeId: Number.isFinite(beforeId) ? beforeId : null,
           limit,
+          offset,
           types: types.length ? types : null,
           includeDismissed: ['1', 'true', 'yes'].includes(url.searchParams.get('includeDismissed')),
           unseenOnly: ['1', 'true', 'yes'].includes(url.searchParams.get('unseenOnly')),
@@ -116,6 +136,64 @@ export function createHttpServer({ config, logger, db, scheduler, client }) {
           unseenCount: db.unseenCount(),
           serverTime: nowIso(),
         });
+        return;
+      }
+
+      if (url.pathname === '/api/price-log' && method === 'GET') {
+        const result = await queryPriceLog(db.db, {
+          siteId: url.searchParams.get('site') || 'giles',
+          from: url.searchParams.get('from'),
+          to: url.searchParams.get('to'),
+          q: url.searchParams.get('q') || '',
+          limit: url.searchParams.get('limit'),
+          offset: url.searchParams.get('offset'),
+          hasSiteColumn: false,
+        });
+        sendJson(res, 200, { ok: true, ...result });
+        return;
+      }
+
+      if (url.pathname === '/api/sold-log' && method === 'GET') {
+        const result = await querySoldLog(db.db, {
+          siteId: url.searchParams.get('site') || 'giles',
+          from: url.searchParams.get('from'),
+          to: url.searchParams.get('to'),
+          q: url.searchParams.get('q') || '',
+          limit: url.searchParams.get('limit'),
+          offset: url.searchParams.get('offset'),
+          hasSiteColumn: false,
+        });
+        sendJson(res, 200, { ok: true, ...result });
+        return;
+      }
+
+      if (url.pathname === '/api/daily' && method === 'GET') {
+        const date = url.searchParams.get('date') || new Date().toISOString().slice(0, 10);
+        const result = await queryDailySummary(db.db, {
+          date,
+          sites: [{ id: 'giles', shortLabel: 'Giles', allowanceDeduction: 0 }],
+          hasSiteColumn: false,
+        });
+        sendJson(res, 200, result);
+        return;
+      }
+
+      if (url.pathname === '/api/vehicle' && method === 'GET') {
+        const vin = url.searchParams.get('vin');
+        if (!vin) {
+          sendJson(res, 400, { error: 'vin query parameter is required' });
+          return;
+        }
+        const newSourceIds = (config.crawl?.sources || [])
+          .filter((source) => source.subsetOf)
+          .map((source) => source.id);
+        const result = await queryVehicleHistory(db.db, {
+          siteId: url.searchParams.get('site') || 'giles',
+          vin,
+          hasSiteColumn: false,
+          newSourceIds,
+        });
+        sendJson(res, 200, result);
         return;
       }
 
@@ -155,12 +233,34 @@ export function createHttpServer({ config, logger, db, scheduler, client }) {
       }
 
       if (url.pathname === '/api/inventory' && method === 'GET') {
+        const date = url.searchParams.get('date');
+        if (date && /^\d{4}-\d{2}-\d{2}$/.test(date)) {
+          const newSourceIds = (config.crawl?.sources || []).filter((s) => s.subsetOf).map((s) => s.id);
+          const inventory = await buildInventoryAtDate(db.db, {
+            siteId: 'giles',
+            date,
+            newSourceIds,
+            hasSiteColumn: false,
+          });
+          sendJson(res, 200, { ok: true, ...inventory });
+          return;
+        }
         sendJson(res, 200, { ok: true, ...collectInventory({ db, config }) });
         return;
       }
 
       if (url.pathname === '/api/inventory.csv' && method === 'GET') {
-        const csv = inventoryCsv(collectInventory({ db, config }));
+        const date = url.searchParams.get('date');
+        const inventory =
+          date && /^\d{4}-\d{2}-\d{2}$/.test(date)
+            ? await buildInventoryAtDate(db.db, {
+                siteId: 'giles',
+                date,
+                newSourceIds: (config.crawl?.sources || []).filter((s) => s.subsetOf).map((s) => s.id),
+                hasSiteColumn: false,
+              })
+            : collectInventory({ db, config });
+        const csv = inventoryCsv(inventory);
         res.writeHead(200, {
           'Content-Type': 'text/csv; charset=utf-8',
           'Content-Disposition': 'attachment; filename="inventory.csv"',
@@ -169,6 +269,110 @@ export function createHttpServer({ config, logger, db, scheduler, client }) {
         });
         res.end(csv);
         return;
+      }
+
+      if (url.pathname === '/api/price-log.csv' && method === 'GET') {
+        const result = await queryPriceLog(db.db, {
+          siteId: url.searchParams.get('site') || 'giles',
+          from: url.searchParams.get('from'),
+          to: url.searchParams.get('to'),
+          q: url.searchParams.get('q') || '',
+          limit: 500,
+          offset: 0,
+          hasSiteColumn: false,
+        });
+        const csv = priceLogCsv(result.items);
+        res.writeHead(200, {
+          'Content-Type': 'text/csv; charset=utf-8',
+          'Content-Disposition': 'attachment; filename="price-log.csv"',
+          'Cache-Control': 'no-store',
+          'Content-Length': Buffer.byteLength(csv),
+        });
+        res.end(csv);
+        return;
+      }
+
+      if (url.pathname === '/api/sold-log.csv' && method === 'GET') {
+        const result = await querySoldLog(db.db, {
+          siteId: url.searchParams.get('site') || 'giles',
+          from: url.searchParams.get('from'),
+          to: url.searchParams.get('to'),
+          q: url.searchParams.get('q') || '',
+          limit: 500,
+          offset: 0,
+          hasSiteColumn: false,
+        });
+        const csv = soldLogCsv(result.items);
+        res.writeHead(200, {
+          'Content-Type': 'text/csv; charset=utf-8',
+          'Content-Disposition': 'attachment; filename="sold-log.csv"',
+          'Cache-Control': 'no-store',
+          'Content-Length': Buffer.byteLength(csv),
+        });
+        res.end(csv);
+        return;
+      }
+
+      if (url.pathname === '/api/notes') {
+        const siteId = url.searchParams.get('site') || 'giles';
+        if (method === 'GET') {
+          const vin = url.searchParams.get('vin') || null;
+          sendJson(res, 200, { ok: true, siteId, vin, items: await listNotes(db.db, { siteId, vin }) });
+          return;
+        }
+        if (method === 'POST') {
+          const rawBody = await readJsonBody(req);
+          if (!rawBody?.body || !String(rawBody.body).trim()) {
+            sendJson(res, 400, { error: 'body is required' });
+            return;
+          }
+          const items = await addNote(db.db, { siteId, vin: rawBody.vin || null, body: rawBody.body });
+          sendJson(res, 200, { ok: true, siteId, vin: rawBody.vin || null, items });
+          return;
+        }
+        if (method === 'DELETE') {
+          const id = url.searchParams.get('id');
+          if (!id) {
+            sendJson(res, 400, { error: 'id is required' });
+            return;
+          }
+          await removeNote(db.db, { id, siteId });
+          sendJson(res, 200, { ok: true });
+          return;
+        }
+      }
+
+      if (url.pathname === '/api/marketplace') {
+        const siteId = url.searchParams.get('site') || 'giles';
+        if (method === 'GET') {
+          sendJson(res, 200, { ok: true, siteId, items: await listMarketplace(db.db, { siteId }) });
+          return;
+        }
+        if (method === 'POST') {
+          const rawBody = await readJsonBody(req);
+          if (!rawBody?.vin) {
+            sendJson(res, 400, { error: 'vin is required' });
+            return;
+          }
+          await upsertMarketplace(db.db, {
+            siteId,
+            vin: rawBody.vin,
+            fbPrice: rawBody.fbPrice ?? null,
+            fbUrl: rawBody.fbUrl ?? null,
+          });
+          sendJson(res, 200, { ok: true, siteId, items: await listMarketplace(db.db, { siteId }) });
+          return;
+        }
+        if (method === 'DELETE') {
+          const vin = url.searchParams.get('vin');
+          if (!vin) {
+            sendJson(res, 400, { error: 'vin is required' });
+            return;
+          }
+          await removeMarketplace(db.db, { siteId, vin });
+          sendJson(res, 200, { ok: true });
+          return;
+        }
       }
 
       if (url.pathname === '/api/seen' && method === 'GET') {

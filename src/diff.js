@@ -39,6 +39,10 @@ function effectiveDiscount(record = {}) {
   return null;
 }
 
+function effectiveStatus(record) {
+  return record?.stock ? record.status ?? null : 'In Transit';
+}
+
 function basePayload(record) {
   return {
     vin: record.vin,
@@ -59,7 +63,7 @@ function basePayload(record) {
     fees: record.fees ?? null,
     offers: record.offers ?? null,
     conditionalOffers: record.conditionalOffers ?? null,
-    status: record.status,
+    status: effectiveStatus(record),
     mileage: record.mileage,
     sources: record.sources || [],
   };
@@ -212,19 +216,21 @@ export function computeChanges({
       });
     }
 
-    if (oldRecord.status && record.status && oldRecord.status !== record.status) {
-      const arrivedOnLot = record.status === 'On The Lot' && oldRecord.status !== 'On The Lot';
+    const oldStatus = effectiveStatus(oldRecord);
+    const newStatus = effectiveStatus(record);
+    if (oldStatus && newStatus && oldStatus !== newStatus) {
+      const arrivedOnLot = newStatus === 'On The Lot' && oldStatus !== 'On The Lot';
       events.push({
         vin: record.vin,
         type: 'STATUS_CHANGED',
         priority: arrivedOnLot ? PRIORITY.STATUS_CHANGED_ARRIVAL : 60,
-        message: `Status ${oldRecord.status} → ${record.status}${
+        message: `Status ${oldStatus} → ${newStatus}${
           arrivedOnLot ? ' (arrived)' : ''
         } — ${record.title}`,
         url: record.detailUrl || oldRecord.detailUrl,
         payload: {
           ...basePayload(record),
-          status: { old: oldRecord.status, new: record.status, arrivedOnLot },
+          status: { old: oldStatus, new: newStatus, arrivedOnLot },
         },
       });
     }

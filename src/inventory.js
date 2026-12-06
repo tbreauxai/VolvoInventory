@@ -1,10 +1,22 @@
 import { nowIso } from './util.js';
 
 const NEW_CONDITION = /^new$/i;
+const LOANER_HINT = /(loaner|demo|courtesy)/i;
 const PRE_OWNED_CONDITION = /^(pre-?owned|certified|used|cpo)$/i;
 const PRE_OWNED_TITLE = /^(pre-?owned|certified|used|cpo)\b/i;
 
 export const GROUPS = ['new', 'loaner', 'pre-owned', 'unknown'];
+
+function listedOnLoanerSource(record) {
+  const sources = record.sources;
+  if (Array.isArray(sources) && sources.some((source) => LOANER_HINT.test(String(source)))) {
+    return true;
+  }
+  if (LOANER_HINT.test(String(record.condition || ''))) {
+    return true;
+  }
+  return false;
+}
 
 // A new-condition vehicle is only "new" if it was listed on the narrower source
 // (the new-inventory SRP, i.e. a source declared as `subsetOf` another). New-condition
@@ -22,6 +34,7 @@ function listedOnNewSource(record, newSourceIds) {
 // The stored condition comes from the site's own labels, so it is the primary signal.
 // A title prefix is the fallback when a layer only supplied the headline.
 export function classifyCondition(record = {}, { newSourceIds = ['new'] } = {}) {
+  if (listedOnLoanerSource(record)) return 'loaner';
   const condition = String(record.condition || '').trim();
   if (NEW_CONDITION.test(condition)) {
     return listedOnNewSource(record, newSourceIds) ? 'new' : 'loaner';
@@ -34,6 +47,60 @@ export function classifyCondition(record = {}, { newSourceIds = ['new'] } = {}) 
   }
   if (PRE_OWNED_TITLE.test(title)) return 'pre-owned';
   return 'unknown';
+}
+
+function medianOf(sorted) {
+  if (!sorted.length) return null;
+  const mid = Math.floor(sorted.length / 2);
+  return sorted.length % 2 === 1 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+}
+
+export function computeTrimmedMedianDiscount(rows, { allowance = 0 } = {}) {
+  const items = [];
+  for (const row of rows || []) {
+    if (row.group && row.group !== 'new') continue;
+    if (row.msrp == null || row.msrp <= 0 || row.price == null) continue;
+    const rawDiscount =
+      row.discount != null ? Number(row.discount) : row.msrp >= row.price ? row.msrp - row.price : null;
+    if (rawDiscount == null) continue;
+    const adjusted = Math.max(0, rawDiscount - Number(allowance || 0));
+    const pct = (adjusted / row.msrp) * 100;
+    items.push({ row, pct });
+  }
+
+  if (!items.length) return { medianPct: null, n: 0, outliers: [] };
+
+  let active = items.slice();
+  const outliers = [];
+  while (active.length > 0) {
+    const sorted = active.map((x) => x.pct).sort((a, b) => a - b);
+    const med = medianOf(sorted);
+    const next = [];
+    let dropped = false;
+    for (const item of active) {
+      if (item.pct > med + 3) {
+        outliers.push({
+          vin: item.row.vin,
+          title: item.row.title,
+          stock: item.row.stock,
+          pct: Math.round(item.pct * 10) / 10,
+        });
+        dropped = true;
+      } else {
+        next.push(item);
+      }
+    }
+    active = next;
+    if (!dropped) break;
+  }
+
+  const finalSorted = active.map((x) => x.pct).sort((a, b) => a - b);
+  const finalMed = medianOf(finalSorted);
+  return {
+    medianPct: finalMed != null ? Math.round(finalMed * 10) / 10 : null,
+    n: active.length,
+    outliers,
+  };
 }
 
 function numberOrNull(value) {
@@ -123,7 +190,7 @@ export function inventoryRow(
     fees,
     offers,
     conditionalOffers,
-    status: stringOrNull(record.status),
+    status: stringOrNull(record.stock) ? stringOrNull(record.status) : 'In Transit',
     detailUrl: stringOrNull(record.detailUrl),
     sources: Array.isArray(record.sources) ? record.sources : [],
     firstSeenAt: vehicle.firstSeenAt || null,

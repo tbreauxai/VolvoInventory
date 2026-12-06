@@ -470,3 +470,123 @@ test('GET /api/inventory?site=giles returns fields required by Manager view for 
     await stop(context);
   }
 });
+
+test('price-log, sold-log, vehicle, and changes beforeId pagination work', async () => {
+  const context = await startServer();
+  try {
+    const db = context.db;
+    const pollId = db.startPoll({ trigger: 'manual' });
+    const vin = 'YV4M22RJ6V1598999';
+    db.db
+      .prepare(
+        'INSERT INTO vehicles (vin, first_seen_at, last_seen_at, last_poll_id, missing_polls, removed_at, record_json) VALUES (?, ?, ?, ?, 0, ?, ?)',
+      )
+      .run(
+        vin,
+        '2026-11-01T10:00:00.000Z',
+        '2026-11-05T10:00:00.000Z',
+        pollId,
+        '2026-11-06T10:00:00.000Z',
+        JSON.stringify({
+          vin,
+          year: 2026,
+          make: 'Volvo',
+          model: 'XC90',
+          trim: 'B6',
+          stock: '55999',
+          price: 59000,
+          msrp: 64000,
+        }),
+      );
+    const id1 = db.insertEvent({
+      pollId,
+      vin,
+      type: 'NEW_LISTING',
+      createdAt: '2026-11-01T10:00:00.000Z',
+      message: 'New listing',
+      payload: { title: '2026 Volvo XC90 B6', stock: '55999' },
+    });
+    const id2 = db.insertEvent({
+      pollId,
+      vin,
+      type: 'PRICE_CHANGED',
+      createdAt: '2026-11-03T10:00:00.000Z',
+      message: 'Price dropped $2,000',
+      payload: {
+        title: '2026 Volvo XC90 B6',
+        year: 2026,
+        make: 'Volvo',
+        model: 'XC90',
+        trim: 'B6',
+        stock: '55999',
+        price: { old: 61000, new: 59000, delta: -2000 },
+      },
+    });
+
+    const priceLog = await (await fetch(`${context.base}/api/price-log?q=55999`)).json();
+    assert.equal(priceLog.ok, true);
+    assert.equal(priceLog.items.length, 1);
+    assert.equal(priceLog.items[0].oldPrice, 61000);
+    assert.equal(priceLog.items[0].newPrice, 59000);
+    assert.equal(priceLog.items[0].delta, -2000);
+
+    const soldLog = await (await fetch(`${context.base}/api/sold-log?q=${vin}`)).json();
+    assert.equal(soldLog.ok, true);
+    assert.equal(soldLog.items.length, 1);
+    assert.equal(soldLog.items[0].vin, vin);
+    assert.equal(soldLog.items[0].lastPrice, 59000);
+
+    const vehicleRes = await (await fetch(`${context.base}/api/vehicle?vin=${vin}`)).json();
+    assert.equal(vehicleRes.ok, true);
+    assert.equal(vehicleRes.vin, vin);
+    assert.equal(vehicleRes.events.length, 2);
+
+    const older = await (await fetch(`${context.base}/api/changes?beforeId=${id2}&limit=10`)).json();
+    assert.equal(older.items.length, 1);
+    assert.equal(older.items[0].id, id1);
+
+    // Daily summary
+    const daily = await (await fetch(`${context.base}/api/daily?date=2026-11-03`)).json();
+    assert.equal(daily.ok, true);
+    assert.equal(daily.priceChanges.giles.length, 1);
+
+    // CSV exports
+    const priceCsv = await (await fetch(`${context.base}/api/price-log.csv`)).text();
+    assert.match(priceCsv, /oldPrice,newPrice/);
+    assert.match(priceCsv, /61000,59000/);
+
+    const soldCsv = await (await fetch(`${context.base}/api/sold-log.csv`)).text();
+    assert.match(soldCsv, /removedAt,siteId,vin/);
+    assert.match(soldCsv, new RegExp(vin));
+
+    // Notes CRUD
+    const notePost = await (
+      await fetch(`${context.base}/api/notes`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ vin, body: 'Check trade-in payoff' }),
+      })
+    ).json();
+    assert.equal(notePost.items.length, 1);
+    const noteId = notePost.items[0].id;
+    await fetch(`${context.base}/api/notes?id=${noteId}`, { method: 'DELETE' });
+    const notesAfter = await (await fetch(`${context.base}/api/notes?vin=${vin}`)).json();
+    assert.equal(notesAfter.items.length, 0);
+
+    // Marketplace CRUD
+    const mpPost = await (
+      await fetch(`${context.base}/api/marketplace`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ vin, fbPrice: 58500, fbUrl: 'https://facebook.com/marketplace/123' }),
+      })
+    ).json();
+    assert.equal(mpPost.items.length, 1);
+    assert.equal(mpPost.items[0].fbPrice, 58500);
+    await fetch(`${context.base}/api/marketplace?vin=${vin}`, { method: 'DELETE' });
+    const mpAfter = await (await fetch(`${context.base}/api/marketplace`)).json();
+    assert.equal(mpAfter.items.length, 0);
+  } finally {
+    await stop(context);
+  }
+});

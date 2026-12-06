@@ -177,3 +177,20 @@ test('discount and MSRP changes emit DISCOUNT_CHANGED and MSRP_CHANGED events', 
   assert.equal(msrpEvent.payload.msrpChange.old, 51000);
   assert.equal(msrpEvent.payload.msrpChange.new, 52000);
 });
+
+test('losing stock number transitions status to In Transit without marking sold', () => {
+  const result = computeChanges({
+    current: new Map([['A', record('A', { stock: null, status: 'On The Lot' })]]),
+    previous: [prior('A', { record: { stock: '55701', status: 'On The Lot' } })],
+    config,
+    now,
+    allowRemovals: true,
+  });
+  const types = result.events.map((e) => e.type);
+  assert.ok(types.includes('STATUS_CHANGED'));
+  assert.ok(!types.includes('REMOVED_OR_SOLD'));
+  assert.equal(result.removals.length, 0);
+  const statusEvent = result.events.find((e) => e.type === 'STATUS_CHANGED');
+  assert.equal(statusEvent.payload.status.old, 'On The Lot');
+  assert.equal(statusEvent.payload.status.new, 'In Transit');
+});
