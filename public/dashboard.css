@@ -73,7 +73,7 @@ button { font: inherit; }
 .dot.bad { background: #ff7a70; }
 
 .wrap { max-width: 1120px; margin: 0 auto; padding: 28px; display: grid; gap: 22px; }
-.wrap > *, .grid > *, .inventory-groups > *, .hero > *, .search-panel > * { min-width: 0; }
+.wrap > *, .grid > *, .inventory-groups > *, .hero > *, .search-panel > *, .panel > *, .manager-panel > *, .manager-sections > *, .manager-block > *, .history-panel > * { min-width: 0; }
 
 .hero {
   background: linear-gradient(135deg, #0d2c4c 0%, #153f6b 55%, #1f4f83 100%);
@@ -225,7 +225,7 @@ button { font: inherit; }
   font-size: 12px; font-weight: 700; font-variant-numeric: tabular-nums;
 }
 .table-scroll {
-  max-width: 100%; max-height: 380px; overflow: auto; -webkit-overflow-scrolling: touch;
+  width: 100%; max-width: 100%; max-height: 380px; overflow: auto; -webkit-overflow-scrolling: touch;
   border: 1px solid var(--line); border-radius: 12px;
 }
 .inventory-table { width: 100%; border-collapse: collapse; font-size: 13px; }
@@ -311,6 +311,9 @@ button { font: inherit; }
   gap: 0;
   margin-bottom: 18px;
   border-bottom: 1px solid var(--line);
+  max-width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
 }
 .view-tabs[hidden] { display: none; }
 td.is-cheapest { background: rgba(16, 185, 129, 0.08); }
@@ -334,6 +337,7 @@ td.is-cheapest { background: rgba(16, 185, 129, 0.08); }
   color: var(--muted);
   background: #fff;
   cursor: pointer;
+  white-space: nowrap;
   transition: color 120ms ease, border-color 120ms ease;
 }
 .view-tab:hover { color: var(--ink); }
