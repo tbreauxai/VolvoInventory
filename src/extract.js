@@ -131,9 +131,72 @@ export function normalizeStatusValue(raw, config) {
   return labels[key] || labels[key.replace(/[\s-]+/g, '_')] || null;
 }
 
+const LOANER_BADGE_PATTERN =
+  /\b(?:service\s+loaner|retired\s+loaner|loaner|demo(?:nstrator)?|courtesy(?:\s+vehicle)?)\b/i;
+
+function hasLoanerBadgeText(htmlFragment) {
+  if (!htmlFragment) return false;
+  const cleaned = decodeEntities(
+    String(htmlFragment)
+      .replace(/<script\b[\s\S]*?<\/script>/gi, ' ')
+      .replace(/<style\b[\s\S]*?<\/style>/gi, ' ')
+      .replace(/<[^>]+>/g, ' '),
+  );
+  return LOANER_BADGE_PATTERN.test(cleaned);
+}
+
+function hasLoanerAttribute(htmlFragment) {
+  if (!htmlFragment) return false;
+  return (
+    /\bdata-(?:badge|status|type|condition|label|category)=["'][^"']*(?:loaner|demo|courtesy)[^"']*["']/i.test(
+      htmlFragment,
+    ) || /"(?:isLoaner|isDemo|loaner|demo)"\s*:\s*true\b/i.test(htmlFragment)
+  );
+}
+
+function hasEmbeddedLoanerHint(item, lists) {
+  if (!item || typeof item !== 'object') return false;
+  if (item.isLoaner === true || item.isDemo === true || item.loaner === true || item.demo === true) {
+    return true;
+  }
+  const fields = [
+    item.condition,
+    item.status,
+    item.type,
+    item.inventoryType,
+    item.vehicleType,
+    item.vehicleStatus,
+    item.category,
+    item.categories,
+    item.badge,
+    item.badges,
+    item.tags,
+    item.labels,
+    item.callout,
+    item.callouts,
+    item.specials,
+  ];
+  for (const val of fields) {
+    if (val == null) continue;
+    const text = Array.isArray(val)
+      ? val.map((v) => (typeof v === 'object' ? JSON.stringify(v) : String(v))).join(' ')
+      : typeof val === 'object'
+        ? JSON.stringify(val)
+        : String(val);
+    if (LOANER_BADGE_PATTERN.test(text)) return true;
+  }
+  for (const map of Object.values(lists || {})) {
+    for (const [k, v] of Object.entries(map || {})) {
+      if (v != null && LOANER_BADGE_PATTERN.test(`${k} ${v}`)) return true;
+    }
+  }
+  return false;
+}
+
 function normalizeCondition(raw) {
   const key = normalizeStatusKey(raw);
   if (!key) return null;
+  if (key.includes('loaner') || key.includes('demo') || key.includes('courtesy')) return 'Loaner';
   if (key.includes('certified') || key === 'cpo') return 'Certified';
   if (key.includes('new')) return 'New';
   if (key.includes('used') || key.includes('preowned') || key === 'pre-owned') return 'Used';
@@ -427,7 +490,7 @@ function mapEmbeddedVehicle(item, marker, baseUrl, config) {
     offers: price.offers,
     conditionalOffers: price.conditionalOffers,
     statusRaw: direct.statusRaw,
-    condition: direct.condition,
+    condition: hasEmbeddedLoanerHint(item, lists) ? 'Loaner' : direct.condition,
     detailUrl: absoluteUrl(direct.detailUrl, baseUrl),
     imageUrl: absoluteUrl(direct.imageUrl, baseUrl),
     extractionLayer: 'embedded',
@@ -1040,9 +1103,25 @@ export function extractPageEmbeddedFast(html, pageUrl, config) {
                 });
               }
               const vehicles = [...merged.values()];
-  for (const vehicle of vehicles) {
-    if (!vehicle.stock) vehicle.status = 'In Transit';
-  }
+              const loanerVinsFromDom = new Set();
+              const vinCards = [
+                ...html.matchAll(/<(?:li|div|article)\b[^>]*\bdata-vin="([A-HJ-NPR-Z0-9]{17})"/gi),
+              ];
+              for (let i = 0; i < vinCards.length; i += 1) {
+                const start = vinCards[i].index;
+                const end =
+                  i + 1 < vinCards.length
+                    ? Math.min(vinCards[i + 1].index, start + 12000)
+                    : Math.min(html.length, start + 12000);
+                const slice = html.slice(start, end);
+                if (hasLoanerBadgeText(slice) || hasLoanerAttribute(slice)) {
+                  loanerVinsFromDom.add(vinCards[i][1].toUpperCase());
+                }
+              }
+              for (const vehicle of vehicles) {
+                if (!vehicle.stock) vehicle.status = 'In Transit';
+                if (loanerVinsFromDom.has(vehicle.vin)) vehicle.condition = 'Loaner';
+              }
               const pageInfo = {
                 // Dealer.com advertises the store total, so this may authorize removals.
                 totalCountTrusted: true,
@@ -1146,7 +1225,10 @@ export function extractPageSrpFast(html, pageUrl, config) {
       /(?:Dealer\s+Discount|Savings|You\s+Save|Discount)\b[\s\S]{0,60}?\$\s*([\d,]{2,})/i.exec(card)?.[1] ||
       null;
     const image = /<img\b[^>]*\bsrc="(https:\/\/content\.[^"]+)"/.exec(card)?.[1];
-    const condition = /\/viewdetails\/(new|used|certified)\//i.exec(href || '')?.[1] || null;
+    const isLoanerCard = hasLoanerBadgeText(card) || hasLoanerAttribute(card);
+    const condition = isLoanerCard
+      ? 'Loaner'
+      : /\/viewdetails\/(new|used|certified)\//i.exec(href || '')?.[1] || null;
     const stock =
       /\bdata-stock="([A-Z0-9-]+)"/i.exec(card)?.[1] ||
       /stockNumber&quot;:&quot;([A-Z0-9-]+)&quot;/i.exec(card)?.[1] ||

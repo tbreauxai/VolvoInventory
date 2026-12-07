@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { extractPage } from '../src/extract.js';
+import { extractPage, extractPageEmbeddedFast, extractPageSrpFast } from '../src/extract.js';
+import { classifyCondition } from '../src/inventory.js';
 import {
   BASE,
   domPage,
@@ -141,4 +142,57 @@ test('extractPriceFields captures Giles savings, doc fees, SICI offers, and SICC
   assert.equal(v.fees, 459);
   assert.equal(v.offers, 3500);
   assert.equal(v.conditionalOffers, 3000);
+});
+
+test('extractPageSrpFast detects Demo/Loaner badges on Baton Rouge cards into Loaner condition', () => {
+  const html = `
+    <span class="vehicle_results_label">Results: 2 Vehicles</span>
+    <div class="vehicle-card" data-itemid="card-YV4062RK9T1000001">
+      <div class="vehiclebox-title-main">2026 Volvo XC90 Plus</div>
+      <span class="vehicle-badge">Demo / Loaner</span>
+      <a href="/viewdetails/new/YV4062RK9T1000001/2026-volvo-xc90">View</a>
+      <span class="x-price-summary-value">$58,000</span>
+    </div>
+    <div class="vehicle-card" data-itemid="card-YV4062RK9T1000002">
+      <div class="vehiclebox-title-main">2026 Volvo XC60 Core</div>
+      <a href="/viewdetails/new/YV4062RK9T1000002/2026-volvo-xc60">View</a>
+      <span class="x-price-summary-value">$49,000</span>
+    </div>
+  `;
+  const result = extractPageSrpFast(
+    html,
+    'https://www.volvocarsbatonrouge.com/inventory/new/volvo/xc90',
+    config,
+  );
+  assert.equal(result.vehicles.length, 2);
+  assert.equal(result.vehicles[0].condition, 'Loaner');
+  assert.equal(classifyCondition(result.vehicles[0], { newSourceIds: [] }), 'loaner');
+  assert.equal(result.vehicles[1].condition, 'New');
+  assert.equal(classifyCondition(result.vehicles[1], { newSourceIds: [] }), 'new');
+});
+
+test('extractPageEmbeddedFast detects Demo/Loaner badges from JSON fields or card DOM on Bergeron', () => {
+  const retail = makeVehicle(1, { condition: 'New' });
+  const jsonLoaner = { ...makeVehicle(2, { condition: 'New' }), badge: ['Courtesy Loaner'] };
+  const domLoaner = makeVehicle(3, { condition: 'New' });
+
+  const baseHtml = embeddedPage([retail, jsonLoaner, domLoaner]);
+  const withDomCard = baseHtml.replace(
+    '</body>',
+    `<li class="vehicle-card" data-vin="${domLoaner.vin}"><span class="badge">Demo</span></li></body>`,
+  );
+
+  const result = extractPageEmbeddedFast(
+    withDomCard,
+    'https://www.bergeronvolvocars.com/new-inventory/index.htm',
+    config,
+  );
+  assert.equal(result.vehicles.length, 3);
+  const byVin = new Map(result.vehicles.map((v) => [v.vin, v]));
+  assert.equal(byVin.get(retail.vin).condition, 'New');
+  assert.equal(classifyCondition(byVin.get(retail.vin), { newSourceIds: [] }), 'new');
+  assert.equal(byVin.get(jsonLoaner.vin).condition, 'Loaner');
+  assert.equal(classifyCondition(byVin.get(jsonLoaner.vin), { newSourceIds: [] }), 'loaner');
+  assert.equal(byVin.get(domLoaner.vin).condition, 'Loaner');
+  assert.equal(classifyCondition(byVin.get(domLoaner.vin), { newSourceIds: [] }), 'loaner');
 });
