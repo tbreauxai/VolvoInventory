@@ -103,6 +103,104 @@ export function computeTrimmedMedianDiscount(rows, { allowance = 0 } = {}) {
   };
 }
 
+export function computeTrimmedMedianPrice(rows) {
+  const items = [];
+  for (const row of rows || []) {
+    if (row.group && row.group !== 'new') continue;
+    if (row.msrp == null || row.msrp <= 0 || row.price == null) continue;
+    const pct = ((row.msrp - row.price) / row.msrp) * 100;
+    items.push({ row, pct, price: Number(row.price) });
+  }
+  if (!items.length) return { medianPrice: null, rawMedianPrice: null, n: 0, outliers: [] };
+
+  let active = items.slice();
+  const outliers = [];
+  while (active.length > 0) {
+    const sortedPct = active.map((x) => x.pct).sort((a, b) => a - b);
+    const medPct = medianOf(sortedPct);
+    const next = [];
+    let dropped = false;
+    for (const item of active) {
+      if (item.pct > medPct + 3) {
+        outliers.push({
+          vin: item.row.vin,
+          title: item.row.title,
+          stock: item.row.stock,
+          price: item.price,
+          msrp: item.row.msrp,
+          pct: Math.round(item.pct * 100) / 100,
+        });
+        dropped = true;
+      } else {
+        next.push(item);
+      }
+    }
+    active = next;
+    if (!dropped) break;
+  }
+
+  if (!active.length) return { medianPrice: null, rawMedianPrice: null, n: 0, outliers };
+  const sortedPrice = active.map((x) => x.price).sort((a, b) => a - b);
+  const rawMedianPrice = medianOf(sortedPrice);
+  return {
+    medianPrice: rawMedianPrice != null ? Math.round(rawMedianPrice) : null,
+    rawMedianPrice,
+    n: active.length,
+    outliers,
+  };
+}
+
+export function computePriceComparisonRows(
+  storesById,
+  { models = ['XC40', 'XC60', 'XC90'], years = [2026, 2027] } = {},
+) {
+  const rows = [];
+  const storeIds = ['giles', 'bergeron', 'baton-rouge'];
+  for (const model of models) {
+    for (const year of years) {
+      const stats = {};
+      let anyUnits = false;
+      for (const id of storeIds) {
+        const pool = (storesById?.[id]?.new || []).filter(
+          (r) => Number(r.year) === year && String(r.model || '').trim() === model,
+        );
+        stats[id] = computeTrimmedMedianPrice(pool);
+        if (stats[id].n > 0) anyUnits = true;
+      }
+      if (!anyUnits) continue;
+
+      const gilesMed = stats.giles.rawMedianPrice;
+      const diffPct = (compMed) => {
+        if (gilesMed == null || gilesMed <= 0 || compMed == null) return null;
+        return Math.round(((compMed - gilesMed) / gilesMed) * 10000) / 100;
+      };
+
+      let cheapestStore = null;
+      let cheapestPrice = Infinity;
+      for (const id of storeIds) {
+        const p = stats[id].rawMedianPrice;
+        if (p != null && p < cheapestPrice) {
+          cheapestPrice = p;
+          cheapestStore = id;
+        }
+      }
+
+      rows.push({
+        model,
+        year,
+        label: `${model} ${year}`,
+        giles: stats.giles,
+        bergeron: stats.bergeron,
+        batonRouge: stats['baton-rouge'],
+        bergeronVsGilesPct: diffPct(stats.bergeron.rawMedianPrice),
+        batonRougeVsGilesPct: diffPct(stats['baton-rouge'].rawMedianPrice),
+        cheapestStore,
+      });
+    }
+  }
+  return rows;
+}
+
 function numberOrNull(value) {
   return Number.isFinite(value) ? value : null;
 }

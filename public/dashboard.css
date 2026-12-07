@@ -313,6 +313,17 @@ button { font: inherit; }
   border-bottom: 1px solid var(--line);
 }
 .view-tabs[hidden] { display: none; }
+td.is-cheapest { background: rgba(16, 185, 129, 0.08); }
+.cheapest-badge {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  color: #065f46;
+  background: #d1fae5;
+}
 .view-tab {
   flex: 1;
   border: 0;

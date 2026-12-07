@@ -1,6 +1,13 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { classifyCondition, collectInventory, computeTrimmedMedianDiscount, inventoryCsv } from '../src/inventory.js';
+import {
+  classifyCondition,
+  collectInventory,
+  computePriceComparisonRows,
+  computeTrimmedMedianDiscount,
+  computeTrimmedMedianPrice,
+  inventoryCsv,
+} from '../src/inventory.js';
 import { createHttpServer } from '../src/server.js';
 import {
   FakeClient,
@@ -420,4 +427,54 @@ test('computeTrimmedMedianDiscount trims >3pp outliers iteratively and subtracts
   assert.equal(res.medianPct, 3);
   assert.equal(res.outliers.length, 1);
   assert.equal(res.outliers[0].vin, 'V4');
+});
+
+test('computeTrimmedMedianPrice and computePriceComparisonRows use raw advertised prices, exact model strings, and 3pt outlier trimming', () => {
+  const gilesNew = [
+    { group: 'new', year: 2026, model: 'XC40', vin: 'G1', msrp: 52000, price: 49669 },
+    { group: 'new', year: 2026, model: 'XC40', vin: 'G2', msrp: 52000, price: 49669 },
+    { group: 'new', year: 2026, model: 'XC40', vin: 'G3', msrp: 52000, price: 49669 },
+    { group: 'new', year: 2026, model: 'XC90 plug-in hybrid', vin: 'GPHEV', msrp: 92000, price: 89319 },
+    { group: 'loaner', year: 2026, model: 'XC40', vin: 'GL', msrp: 52000, price: 42000 },
+  ];
+  const bergeronNew = [
+    { group: 'new', year: 2026, model: 'XC40', vin: 'B1', msrp: 50000, price: 47669 },
+    { group: 'new', year: 2026, model: 'XC90', vin: 'B2', msrp: 75000, price: 70754 },
+  ];
+  const batonRougeNew = [
+    { group: 'new', year: 2026, model: 'XC40', vin: 'BR1', msrp: 50710, price: 43688 },
+    // 2026 XC90: one normal unit (8.40% off) and one outlier (15.30% off -> >3pt above median 11.85%)
+    { group: 'new', year: 2026, model: 'XC90', vin: 'BR2', stock: 'TT14696', msrp: 67000, price: 61373 },
+    { group: 'new', year: 2026, model: 'XC90', vin: 'BR3', stock: 'TT14697', msrp: 74645, price: 63228 },
+  ];
+
+  const brXc90 = computeTrimmedMedianPrice(batonRougeNew.filter((r) => r.model === 'XC90'));
+  assert.equal(brXc90.n, 1);
+  assert.equal(brXc90.medianPrice, 61373);
+  assert.equal(brXc90.outliers.length, 1);
+  assert.equal(brXc90.outliers[0].stock, 'TT14697');
+
+  const rows = computePriceComparisonRows({
+    giles: { new: gilesNew },
+    bergeron: { new: bergeronNew },
+    'baton-rouge': { new: batonRougeNew },
+  });
+  assert.equal(rows.length, 2);
+
+  const xc40 = rows.find((r) => r.label === 'XC40 2026');
+  assert.equal(xc40.giles.medianPrice, 49669);
+  assert.equal(xc40.bergeron.medianPrice, 47669);
+  assert.equal(xc40.batonRouge.medianPrice, 43688);
+  assert.equal(xc40.bergeronVsGilesPct, -4.03);
+  assert.equal(xc40.batonRougeVsGilesPct, -12.04);
+  assert.equal(xc40.cheapestStore, 'baton-rouge');
+
+  // XC90 2026 has no Giles units (XC90 plug-in hybrid is NOT merged into XC90)
+  const xc90 = rows.find((r) => r.label === 'XC90 2026');
+  assert.equal(xc90.giles.medianPrice, null);
+  assert.equal(xc90.bergeron.medianPrice, 70754);
+  assert.equal(xc90.batonRouge.medianPrice, 61373);
+  assert.equal(xc90.bergeronVsGilesPct, null);
+  assert.equal(xc90.batonRougeVsGilesPct, null);
+  assert.equal(xc90.cheapestStore, 'baton-rouge');
 });
