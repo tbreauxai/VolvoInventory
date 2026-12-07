@@ -148,10 +148,14 @@ function hasLoanerBadgeText(htmlFragment) {
 function hasLoanerAttribute(htmlFragment) {
   if (!htmlFragment) return false;
   return (
-    /\bdata-(?:badge|status|type|condition|label|category)=["'][^"']*(?:loaner|demo|courtesy)[^"']*["']/i.test(
+    /\b(?:data-(?:badge|status|type|condition|label|category)|alt|title|aria-label)=["'][^"']*(?:loaner|demo|courtesy)[^"']*["']/i.test(
       htmlFragment,
     ) || /"(?:isLoaner|isDemo|loaner|demo)"\s*:\s*true\b/i.test(htmlFragment)
   );
+}
+
+function isLoanerPageUrl(pageUrl) {
+  return /[?&](?:bodyType|status)=loaner\b/i.test(String(pageUrl || ''));
 }
 
 function hasEmbeddedLoanerHint(item, lists) {
@@ -1120,7 +1124,9 @@ export function extractPageEmbeddedFast(html, pageUrl, config) {
               }
               for (const vehicle of vehicles) {
                 if (!vehicle.stock) vehicle.status = 'In Transit';
-                if (loanerVinsFromDom.has(vehicle.vin)) vehicle.condition = 'Loaner';
+                if (isLoanerPageUrl(pageUrl) || loanerVinsFromDom.has(vehicle.vin)) {
+                  vehicle.condition = 'Loaner';
+                }
               }
               const pageInfo = {
                 // Dealer.com advertises the store total, so this may authorize removals.
@@ -1225,7 +1231,7 @@ export function extractPageSrpFast(html, pageUrl, config) {
       /(?:Dealer\s+Discount|Savings|You\s+Save|Discount)\b[\s\S]{0,60}?\$\s*([\d,]{2,})/i.exec(card)?.[1] ||
       null;
     const image = /<img\b[^>]*\bsrc="(https:\/\/content\.[^"]+)"/.exec(card)?.[1];
-    const isLoanerCard = hasLoanerBadgeText(card) || hasLoanerAttribute(card);
+    const isLoanerCard = isLoanerPageUrl(pageUrl) || hasLoanerBadgeText(card) || hasLoanerAttribute(card);
     const condition = isLoanerCard
       ? 'Loaner'
       : /\/viewdetails\/(new|used|certified)\//i.exec(href || '')?.[1] || null;
