@@ -8,7 +8,7 @@ import { extractPageEmbeddedFast } from '../src/extract.js';
 import { PoliteClient } from '../src/http.js';
 import { buildFailureMessage, dominantLayer, mergeRecord, walkSourcePages } from '../src/sweep.js';
 import { localDayKey, nowIso } from '../src/util.js';
-import { parseJson } from './lib.js';
+import { getSite, parseJson } from './lib.js';
 
 const STALE_RUNNING_MS = 5 * 60 * 1000;
 const D1_BATCH_SIZE = 80;
@@ -450,6 +450,7 @@ export async function runD1Sweep({
       });
     }
     const baseline = previous.length === 0 && Boolean(config.changes.baselineOnFirstPoll);
+    const site = getSite(siteId);
     const diff = computeChanges({
       current,
       previous,
@@ -457,6 +458,7 @@ export async function runD1Sweep({
       now: finishedAt,
       baseline,
       allowRemovals: pagination.removalsAllowed,
+      newSourceIds: site && Array.isArray(site.newSourceIds) ? site.newSourceIds : undefined,
     });
 
     const snapshotKey = `snapshot_count:${siteId}`;

@@ -1,3 +1,4 @@
+import { classifyCondition } from './inventory.js';
 import { formatMiles, formatMoney } from './util.js';
 
 export const EVENT_TYPES = [
@@ -129,6 +130,7 @@ export function computeChanges({
   now,
   baseline = false,
   allowRemovals = true,
+  newSourceIds = null,
 }) {
   const events = [];
   const sightings = [];
@@ -137,6 +139,11 @@ export function computeChanges({
   const previousByVin = new Map(previous.map((vehicle) => [vehicle.vin, vehicle]));
   const minPrice = Number(config.changes.minPriceChange) || 0;
   const minMileage = Number(config.changes.minMileageChange) || 0;
+  const resolvedNewSourceIds = Array.isArray(newSourceIds)
+    ? newSourceIds
+    : Array.isArray(config?.crawl?.sources)
+      ? config.crawl.sources.filter((s) => s.subsetOf).map((s) => s.id)
+      : ['new'];
 
   for (const record of current.values()) {
     sightings.push(record);
@@ -227,17 +234,26 @@ export function computeChanges({
     const newStock = normalizedStock(record);
     const oldStatus = effectiveStatus(oldRecord);
     const newStatus = effectiveStatus(record);
+    const oldGroup = classifyCondition(oldRecord, { newSourceIds: resolvedNewSourceIds });
+    const newGroup = classifyCondition(record, { newSourceIds: resolvedNewSourceIds });
     const statusChanged = Boolean(oldStatus !== newStatus && (oldStatus != null || newStatus != null));
     const stockChanged = oldStock !== newStock;
-    if (statusChanged || stockChanged) {
+    const groupChanged = oldGroup !== newGroup;
+    if (statusChanged || stockChanged || groupChanged) {
       const arrivedOnLot = newStatus === 'On The Lot' && oldStatus !== 'On The Lot';
       const fromStatus = oldStatus || (oldStock ? `Stock #${oldStock}` : 'Unknown');
       const toStatus = newStatus || (newStock ? `Stock #${newStock}` : 'Unknown');
+      const details = [];
+      if (stockChanged) details.push(`Stock ${oldStock || 'none'} → ${newStock || 'none'}`);
+      if (groupChanged) details.push(`Group ${oldGroup} → ${newGroup}`);
+      const suffix = details.length ? ` (${details.join(', ')})` : '';
       const message = statusChanged
-        ? `Status ${fromStatus} → ${toStatus}${arrivedOnLot ? ' (arrived)' : ''}${
-            stockChanged ? ` (Stock ${oldStock || 'none'} → ${newStock || 'none'})` : ''
-          } — ${record.title}`
-        : `Stock # ${oldStock || 'none'} → ${newStock || 'none'} — ${record.title}`;
+        ? `Status ${fromStatus} → ${toStatus}${arrivedOnLot ? ' (arrived)' : ''}${suffix} — ${record.title}`
+        : groupChanged
+          ? `Group ${oldGroup} → ${newGroup}${stockChanged ? ` (Stock ${oldStock || 'none'} → ${newStock || 'none'})` : ''} — ${record.title}`
+          : `Stock # ${oldStock || 'none'} → ${newStock || 'none'} — ${record.title}`;
+      const oldSources = Array.isArray(oldRecord.sources) ? oldRecord.sources : [];
+      const newSources = Array.isArray(record.sources) ? record.sources : [];
       events.push({
         vin: record.vin,
         type: 'STATUS_CHANGED',
@@ -246,8 +262,16 @@ export function computeChanges({
         url: record.detailUrl || oldRecord.detailUrl,
         payload: {
           ...basePayload(record),
+          capturedAt: now || null,
           status: { old: oldStatus, new: newStatus, arrivedOnLot },
-          ...(stockChanged ? { stockChange: { old: oldStock, new: newStock } } : {}),
+          stockChange: { old: oldStock || '', new: newStock || '' },
+          groupChange: { old: oldGroup, new: newGroup },
+          ...(oldRecord.condition !== record.condition
+            ? { conditionChange: { old: oldRecord.condition ?? null, new: record.condition ?? null } }
+            : {}),
+          ...(JSON.stringify(oldSources) !== JSON.stringify(newSources)
+            ? { sourcesChange: { old: oldSources, new: newSources } }
+            : {}),
         },
       });
     }

@@ -2199,7 +2199,16 @@ function timelineEntryText(entry) {
     }
     if (entry.type === 'STATUS_CHANGED' && p.status) {
       const base = `${p.status.old || '—'} → ${p.status.new || '—'}`;
-      return p.stock ? `${base} · Stock #${p.stock}` : base;
+      const parts = [base];
+      if (p.stockChange && p.stockChange.old !== p.stockChange.new) {
+        parts.push(`Stock ${p.stockChange.old || 'none'} → ${p.stockChange.new || 'none'}`);
+      } else if (p.stock) {
+        parts.push(`Stock #${p.stock}`);
+      }
+      if (p.groupChange && p.groupChange.old !== p.groupChange.new) {
+        parts.push(`${GROUP_LABELS[p.groupChange.old] || p.groupChange.old} → ${GROUP_LABELS[p.groupChange.new] || p.groupChange.new}`);
+      }
+      return parts.join(' · ');
     }
     return entry.message || entry.type;
   }

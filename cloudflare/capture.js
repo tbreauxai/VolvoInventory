@@ -16,6 +16,7 @@ import {
 } from '../src/extract.js';
 import { dominantLayer, mergeRecord } from '../src/sweep.js';
 import { localDayKey, nowIso } from '../src/util.js';
+import { getSite } from './lib.js';
 import { buildWorkerConfig, loadPreviousVehicles, startD1Poll } from './sweep.js';
 
 const D1_BATCH_SIZE = 80;
@@ -301,6 +302,7 @@ export async function ingestCapture({
   // sighting-only update, so a partial page cannot fake a sold car.
   const complete = storeWide != null && threshold != null && current.size >= threshold;
   const baseline = previous.length === 0 && Boolean(config.changes.baselineOnFirstPoll);
+  const site = getSite(siteId);
   const diff = computeChanges({
     current,
     previous,
@@ -308,6 +310,7 @@ export async function ingestCapture({
     now,
     baseline,
     allowRemovals: complete,
+    newSourceIds: site && Array.isArray(site.newSourceIds) ? site.newSourceIds : undefined,
   });
 
   const extractionLayer = dominantLayer(pageReports);

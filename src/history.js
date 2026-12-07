@@ -397,9 +397,19 @@ function reversePostDayEvents(record, eventsDesc) {
       copy.discount = p.discountChange.old;
     } else if (ev.type === 'STATUS_CHANGED') {
       if (p.status && 'old' in p.status) copy.status = p.status.old;
-      if (p.stockChange && 'old' in p.stockChange) copy.stock = p.stockChange.old;
+      if (p.stockChange && 'old' in p.stockChange) copy.stock = p.stockChange.old || null;
       if (p.conditionChange && 'old' in p.conditionChange) copy.condition = p.conditionChange.old;
       if (p.sourcesChange && 'old' in p.sourcesChange) copy.sources = p.sourcesChange.old;
+      if (p.groupChange && 'old' in p.groupChange && !p.conditionChange && !p.sourcesChange) {
+        if (p.groupChange.old === 'new') {
+          copy.condition = 'New';
+          copy.sources = ['new'];
+        } else if (p.groupChange.old === 'loaner') {
+          copy.condition = 'Loaner';
+        } else if (p.groupChange.old === 'pre-owned') {
+          copy.condition = 'Used';
+        }
+      }
     } else if (ev.type === 'MILEAGE_CHANGED' && p.mileage && 'old' in p.mileage) {
       copy.mileage = p.mileage.old;
     }

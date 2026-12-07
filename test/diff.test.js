@@ -206,7 +206,7 @@ test('stock-number loss and regain emit STATUS_CHANGED even when status was null
   });
   assert.equal(loss.events.filter((e) => e.type === 'STATUS_CHANGED').length, 1);
   assert.equal(loss.events[0].payload.stockChange.old, '55738');
-  assert.equal(loss.events[0].payload.stockChange.new, null);
+  assert.equal(loss.events[0].payload.stockChange.new, '');
 
   // Regain when status stays In Transit
   const regain = computeChanges({
@@ -217,6 +217,22 @@ test('stock-number loss and regain emit STATUS_CHANGED even when status was null
     allowRemovals: true,
   });
   assert.equal(regain.events.filter((e) => e.type === 'STATUS_CHANGED').length, 1);
-  assert.equal(regain.events[0].payload.stockChange.old, null);
+  assert.equal(regain.events[0].payload.stockChange.old, '');
   assert.equal(regain.events[0].payload.stockChange.new, '55738');
+});
+
+test('group changes (new / loaner / pre-owned) emit STATUS_CHANGED with groupChange and capturedAt', () => {
+  const res = computeChanges({
+    current: new Map([['A', record('A', { stock: '55738', status: 'On The Lot', condition: 'Loaner', sources: ['all'] })]]),
+    previous: [prior('A', { record: { stock: '55738', status: 'On The Lot', condition: 'New', sources: ['all', 'new'] } })],
+    config,
+    now,
+    allowRemovals: true,
+    newSourceIds: ['new'],
+  });
+  assert.equal(res.events.filter((e) => e.type === 'STATUS_CHANGED').length, 1);
+  const ev = res.events[0];
+  assert.deepEqual(ev.payload.groupChange, { old: 'new', new: 'loaner' });
+  assert.deepEqual(ev.payload.stockChange, { old: '55738', new: '55738' });
+  assert.equal(ev.payload.capturedAt, now);
 });
