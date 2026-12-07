@@ -1,4 +1,5 @@
 import { computeTrimmedMedianDiscount, inventoryRow } from './inventory.js';
+import { localDayKey, localDayRangeUtc } from './util.js';
 
 function parseJson(raw, fallback) {
   if (!raw) return fallback;
@@ -390,12 +391,15 @@ function reversePostDayEvents(record, eventsDesc) {
     if (ev.type === 'PRICE_CHANGED' && p.price && 'old' in p.price) {
       copy.price = p.price.old;
       if (p.price.old != null) copy.priceText = `$${Number(p.price.old).toLocaleString('en-US')}`;
-    } else if (ev.type === 'MSRP_CHANGED' && p.msrp && 'old' in p.msrp) {
-      copy.msrp = p.msrp.old;
-    } else if (ev.type === 'DISCOUNT_CHANGED' && p.discount && 'old' in p.discount) {
-      copy.discount = p.discount.old;
-    } else if (ev.type === 'STATUS_CHANGED' && p.status && 'old' in p.status) {
-      copy.status = p.status.old;
+    } else if (ev.type === 'MSRP_CHANGED' && p.msrpChange && 'old' in p.msrpChange) {
+      copy.msrp = p.msrpChange.old;
+    } else if (ev.type === 'DISCOUNT_CHANGED' && p.discountChange && 'old' in p.discountChange) {
+      copy.discount = p.discountChange.old;
+    } else if (ev.type === 'STATUS_CHANGED') {
+      if (p.status && 'old' in p.status) copy.status = p.status.old;
+      if (p.stockChange && 'old' in p.stockChange) copy.stock = p.stockChange.old;
+      if (p.conditionChange && 'old' in p.conditionChange) copy.condition = p.conditionChange.old;
+      if (p.sourcesChange && 'old' in p.sourcesChange) copy.sources = p.sourcesChange.old;
     } else if (ev.type === 'MILEAGE_CHANGED' && p.mileage && 'old' in p.mileage) {
       copy.mileage = p.mileage.old;
     }
@@ -407,23 +411,22 @@ async function loadInventoryRowsAsOfDate(
   db,
   { siteId = 'giles', day, newSourceIds = ['new'], hasSiteColumn = true } = {},
 ) {
-  const startIso = `${day}T00:00:00.000Z`;
-  const endIso = `${day}T23:59:59.999Z`;
+  const { startIso, endIso } = localDayRangeUtc(day);
   const nowMs = Date.parse(endIso);
-  const today = new Date().toISOString().slice(0, 10);
+  const today = localDayKey(new Date());
 
   const snapRows = hasSiteColumn
     ? await dbAll(
         db,
-        `SELECT * FROM snapshots WHERE site_id = ? AND day_key = ?
-         AND id IN (SELECT MAX(id) FROM snapshots WHERE site_id = ? AND day_key = ? GROUP BY vin)`,
-        [siteId, day, siteId, day],
+        `SELECT * FROM snapshots WHERE site_id = ? AND captured_at >= ? AND captured_at <= ?
+         AND id IN (SELECT MAX(id) FROM snapshots WHERE site_id = ? AND captured_at >= ? AND captured_at <= ? GROUP BY vin)`,
+        [siteId, startIso, endIso, siteId, startIso, endIso],
       )
     : await dbAll(
         db,
-        `SELECT * FROM snapshots WHERE substr(captured_at, 1, 10) = ?
-         AND id IN (SELECT MAX(id) FROM snapshots WHERE substr(captured_at, 1, 10) = ? GROUP BY vin)`,
-        [day, day],
+        `SELECT * FROM snapshots WHERE captured_at >= ? AND captured_at <= ?
+         AND id IN (SELECT MAX(id) FROM snapshots WHERE captured_at >= ? AND captured_at <= ? GROUP BY vin)`,
+        [startIso, endIso, startIso, endIso],
       );
 
   if (snapRows.length) {
@@ -500,15 +503,15 @@ async function loadInventoryRowsAsOfDate(
   const priorSnapRows = hasSiteColumn
     ? await dbAll(
         db,
-        `SELECT * FROM snapshots WHERE site_id = ? AND day_key < ?
-         AND id IN (SELECT MAX(id) FROM snapshots WHERE site_id = ? AND day_key < ? GROUP BY vin)`,
-        [siteId, day, siteId, day],
+        `SELECT * FROM snapshots WHERE site_id = ? AND captured_at < ?
+         AND id IN (SELECT MAX(id) FROM snapshots WHERE site_id = ? AND captured_at < ? GROUP BY vin)`,
+        [siteId, startIso, siteId, startIso],
       )
     : await dbAll(
         db,
-        `SELECT * FROM snapshots WHERE substr(captured_at, 1, 10) < ?
-         AND id IN (SELECT MAX(id) FROM snapshots WHERE substr(captured_at, 1, 10) < ? GROUP BY vin)`,
-        [day, day],
+        `SELECT * FROM snapshots WHERE captured_at < ?
+         AND id IN (SELECT MAX(id) FROM snapshots WHERE captured_at < ? GROUP BY vin)`,
+        [startIso, startIso],
       );
   const priorSnapByVin = new Map(priorSnapRows.map((r) => [r.vin, r]));
 
@@ -538,7 +541,7 @@ async function loadInventoryRowsAsOfDate(
 
   const rows = [];
   for (const row of vehRows) {
-    if (lastPollOnDay && row.removed_at && row.last_seen_at < lastPollOnDay.started_at) {
+    if (lastPollOnDay && row.removed_at && row.last_seen_at < startIso) {
       continue;
     }
     const priorSnap = priorSnapByVin.get(row.vin);
@@ -566,9 +569,8 @@ export async function queryDailySummary(
 ) {
   const day = /^\d{4}-\d{2}-\d{2}$/.test(String(date || ''))
     ? String(date)
-    : new Date().toISOString().slice(0, 10);
-  const startIso = `${day}T00:00:00.000Z`;
-  const endIso = `${day}T23:59:59.999Z`;
+    : localDayKey(new Date());
+  const { startIso, endIso } = localDayRangeUtc(day);
 
   const eventRows = await dbAll(
     db,
@@ -663,7 +665,7 @@ export async function buildInventoryAtDate(
 ) {
   const day = /^\d{4}-\d{2}-\d{2}$/.test(String(date || ''))
     ? String(date)
-    : new Date().toISOString().slice(0, 10);
+    : localDayKey(new Date());
   const { rows: shaped, source } = await loadInventoryRowsAsOfDate(db, {
     siteId,
     day,

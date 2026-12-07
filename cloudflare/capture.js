@@ -15,7 +15,7 @@ import {
   extractPageSrpFast,
 } from '../src/extract.js';
 import { dominantLayer, mergeRecord } from '../src/sweep.js';
-import { nowIso } from '../src/util.js';
+import { localDayKey, nowIso } from '../src/util.js';
 import { buildWorkerConfig, loadPreviousVehicles, startD1Poll } from './sweep.js';
 
 const D1_BATCH_SIZE = 80;
@@ -336,7 +336,7 @@ export async function ingestCapture({
     .bind(siteId)
     .first();
   let nextSnapshotId = (snapIdRow ? Number(snapIdRow.max_id) : 0) + 1;
-  const dayKey = String(now).slice(0, 10);
+  const dayKey = localDayKey(now);
 
   const stmts = [];
   for (const record of diff.sightings) {

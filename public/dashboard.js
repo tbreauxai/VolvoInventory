@@ -2458,7 +2458,8 @@ async function loadDailyView() {
   if (!container) return;
   const siteId = state.siteId || 'giles';
   if (title) title.textContent = `${storeLabel(siteId)} — Daily Summary`;
-  const date = input?.value || new Date().toISOString().slice(0, 10);
+  const date =
+    input?.value || new Date().toLocaleDateString('en-CA', { timeZone: 'America/Chicago' });
   if (input && !input.value) input.value = date;
   const csvBtn = $('dailyCsvBtn');
   if (csvBtn) csvBtn.href = withSite(`/api/daily.csv?date=${encodeURIComponent(date)}`);

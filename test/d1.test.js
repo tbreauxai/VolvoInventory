@@ -1499,3 +1499,95 @@ test('bergeron capture deduplicates 182-row simulated capture by stock # to 103 
     fixture.cleanup();
   }
 });
+
+test('past-day daily summary and inventory use local America/Chicago day boundaries and keep Dec 6 vehicles removed on Dec 7', async () => {
+  const fixture = createFixture();
+  try {
+    fixture.sqlite.exec(
+      "DELETE FROM snapshots WHERE site_id = 'giles'; DELETE FROM events WHERE site_id = 'giles'; DELETE FROM vehicles WHERE site_id = 'giles'; DELETE FROM polls WHERE site_id = 'giles';",
+    );
+    // Dec 6 evening sweep in CST (2026-12-06 20:00 CST = 2026-12-07T02:00:00.000Z)
+    fixture.sqlite
+      .prepare(
+        "INSERT INTO polls (site_id, id, trigger, started_at, finished_at, status, vehicles_seen) VALUES ('giles', 60, 'manual', '2026-12-07T01:59:00.000Z', '2026-12-07T02:00:00.000Z', 'ok', 2)",
+      )
+      .run();
+    // Dec 7 morning sweep in CST (2026-12-07 09:00 CST = 2026-12-07T15:00:00.000Z)
+    fixture.sqlite
+      .prepare(
+        "INSERT INTO polls (site_id, id, trigger, started_at, finished_at, status, vehicles_seen) VALUES ('giles', 61, 'manual', '2026-12-07T14:59:00.000Z', '2026-12-07T15:00:00.000Z', 'ok', 1)",
+      )
+      .run();
+
+    // Vehicle 1: active on Dec 6 & Dec 7, snapshot on Dec 6 evening (02:00Z) AND Dec 7 morning (15:00Z)
+    fixture.sqlite
+      .prepare(
+        'INSERT INTO vehicles (site_id, vin, first_seen_at, last_seen_at, last_poll_id, missing_polls, removed_at, record_json) VALUES (?, ?, ?, ?, ?, 0, NULL, ?)',
+      )
+      .run(
+        'giles',
+        'YV4KEEP0000000001',
+        '2026-12-05T18:00:00.000Z',
+        '2026-12-07T15:00:00.000Z',
+        61,
+        JSON.stringify({ vin: 'YV4KEEP0000000001', title: '2026 Volvo XC90 B6', year: 2026, model: 'XC90', condition: 'New', stock: '55701', status: 'On The Lot', price: 65000, sources: ['all', 'new'] }),
+      );
+    // Vehicle 2: used car present on Dec 6, missed on Dec 6 evening poll, removed on Dec 7 morning
+    fixture.sqlite
+      .prepare(
+        'INSERT INTO vehicles (site_id, vin, first_seen_at, last_seen_at, last_poll_id, missing_polls, removed_at, record_json) VALUES (?, ?, ?, ?, ?, 2, ?, ?)',
+      )
+      .run(
+        'giles',
+        'YV4SOLD0000000002',
+        '2026-12-05T18:00:00.000Z',
+        '2026-12-06T18:00:00.000Z',
+        60,
+        '2026-12-07T15:00:00.000Z',
+        JSON.stringify({ vin: 'YV4SOLD0000000002', title: '2024 Volvo XC60 B5', year: 2024, model: 'XC60', condition: 'Pre-Owned', stock: 'U55702', status: 'On The Lot', price: 38000, sources: ['all'] }),
+      );
+
+    // Snapshots stored for Dec 7 morning (15:00Z) only (none for Dec 6)
+    fixture.sqlite
+      .prepare(
+        'INSERT INTO snapshots (site_id, id, poll_id, vin, captured_at, day_key, price, msrp, discount, status, condition, stock, record_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      )
+      .run(
+        'giles',
+        1,
+        61,
+        'YV4KEEP0000000001',
+        '2026-12-07T15:00:00.000Z',
+        '2026-12-07',
+        65000,
+        68000,
+        3000,
+        'On The Lot',
+        'New',
+        '55701',
+        JSON.stringify({ vin: 'YV4KEEP0000000001', title: '2026 Volvo XC90 B6', year: 2026, model: 'XC90', condition: 'New', stock: '55701', status: 'On The Lot', price: 65000, sources: ['all', 'new'] }),
+      );
+
+    const dec6Daily = await (
+      await dailyRoute({
+        request: new Request('https://dash.test/api/daily?date=2026-12-06'),
+        env: fixture.env,
+      })
+    ).json();
+    const gilesDec6 = dec6Daily.storeCounts.find((s) => s.siteId === 'giles');
+    assert.equal(gilesDec6.total, 2, 'Dec 6 must include the used car removed on Dec 7');
+    assert.equal(gilesDec6.preOwned, 1);
+
+    const dec7Daily = await (
+      await dailyRoute({
+        request: new Request('https://dash.test/api/daily?date=2026-12-07'),
+        env: fixture.env,
+      })
+    ).json();
+    const gilesDec7 = dec7Daily.storeCounts.find((s) => s.siteId === 'giles');
+    assert.equal(gilesDec7.total, 1, 'Dec 7 must reflect only the remaining car');
+    assert.equal(gilesDec7.preOwned, 0);
+  } finally {
+    fixture.cleanup();
+  }
+});

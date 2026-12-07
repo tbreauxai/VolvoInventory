@@ -7,7 +7,7 @@ import { computeChanges, scrapeFailedEvent } from '../src/diff.js';
 import { extractPageEmbeddedFast } from '../src/extract.js';
 import { PoliteClient } from '../src/http.js';
 import { buildFailureMessage, dominantLayer, mergeRecord, walkSourcePages } from '../src/sweep.js';
-import { nowIso } from '../src/util.js';
+import { localDayKey, nowIso } from '../src/util.js';
 import { parseJson } from './lib.js';
 
 const STALE_RUNNING_MS = 5 * 60 * 1000;
@@ -461,7 +461,7 @@ export async function runD1Sweep({
 
     const snapshotKey = `snapshot_count:${siteId}`;
     const snapRow = await db.prepare('SELECT value FROM meta WHERE key = ?').bind(snapshotKey).first();
-    const dayKey = String(finishedAt).slice(0, 10);
+    const dayKey = localDayKey(finishedAt);
     const snapIdRow = await db
       .prepare('SELECT COALESCE(MAX(id), 0) AS max_id FROM snapshots WHERE site_id = ?')
       .bind(siteId)

@@ -40,7 +40,14 @@ function effectiveDiscount(record = {}) {
 }
 
 function effectiveStatus(record) {
-  return record?.stock ? record.status ?? null : 'In Transit';
+  if (!record?.stock) return 'In Transit';
+  return record.status ?? null;
+}
+
+function normalizedStock(record) {
+  if (!record?.stock) return null;
+  const s = String(record.stock).trim();
+  return s || null;
 }
 
 function basePayload(record) {
@@ -216,21 +223,31 @@ export function computeChanges({
       });
     }
 
+    const oldStock = normalizedStock(oldRecord);
+    const newStock = normalizedStock(record);
     const oldStatus = effectiveStatus(oldRecord);
     const newStatus = effectiveStatus(record);
-    if (oldStatus && newStatus && oldStatus !== newStatus) {
+    const statusChanged = Boolean(oldStatus !== newStatus && (oldStatus != null || newStatus != null));
+    const stockChanged = oldStock !== newStock;
+    if (statusChanged || stockChanged) {
       const arrivedOnLot = newStatus === 'On The Lot' && oldStatus !== 'On The Lot';
+      const fromStatus = oldStatus || (oldStock ? `Stock #${oldStock}` : 'Unknown');
+      const toStatus = newStatus || (newStock ? `Stock #${newStock}` : 'Unknown');
+      const message = statusChanged
+        ? `Status ${fromStatus} → ${toStatus}${arrivedOnLot ? ' (arrived)' : ''}${
+            stockChanged ? ` (Stock ${oldStock || 'none'} → ${newStock || 'none'})` : ''
+          } — ${record.title}`
+        : `Stock # ${oldStock || 'none'} → ${newStock || 'none'} — ${record.title}`;
       events.push({
         vin: record.vin,
         type: 'STATUS_CHANGED',
         priority: arrivedOnLot ? PRIORITY.STATUS_CHANGED_ARRIVAL : 60,
-        message: `Status ${oldStatus} → ${newStatus}${
-          arrivedOnLot ? ' (arrived)' : ''
-        } — ${record.title}`,
+        message,
         url: record.detailUrl || oldRecord.detailUrl,
         payload: {
           ...basePayload(record),
           status: { old: oldStatus, new: newStatus, arrivedOnLot },
+          ...(stockChanged ? { stockChange: { old: oldStock, new: newStock } } : {}),
         },
       });
     }

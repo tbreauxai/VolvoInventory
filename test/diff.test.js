@@ -194,3 +194,29 @@ test('losing stock number transitions status to In Transit without marking sold'
   assert.equal(statusEvent.payload.status.old, 'On The Lot');
   assert.equal(statusEvent.payload.status.new, 'In Transit');
 });
+
+test('stock-number loss and regain emit STATUS_CHANGED even when status was null or stayed In Transit', () => {
+  // Loss when previous status was null (only stock was set)
+  const loss = computeChanges({
+    current: new Map([['A', record('A', { stock: null, status: 'In Transit' })]]),
+    previous: [prior('A', { record: { stock: '55738', status: null } })],
+    config,
+    now,
+    allowRemovals: true,
+  });
+  assert.equal(loss.events.filter((e) => e.type === 'STATUS_CHANGED').length, 1);
+  assert.equal(loss.events[0].payload.stockChange.old, '55738');
+  assert.equal(loss.events[0].payload.stockChange.new, null);
+
+  // Regain when status stays In Transit
+  const regain = computeChanges({
+    current: new Map([['A', record('A', { stock: '55738', status: 'In Transit' })]]),
+    previous: [prior('A', { record: { stock: null, status: 'In Transit' } })],
+    config,
+    now,
+    allowRemovals: true,
+  });
+  assert.equal(regain.events.filter((e) => e.type === 'STATUS_CHANGED').length, 1);
+  assert.equal(regain.events[0].payload.stockChange.old, null);
+  assert.equal(regain.events[0].payload.stockChange.new, '55738');
+});

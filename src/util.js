@@ -2,6 +2,47 @@ import crypto from 'node:crypto';
 
 export const nowIso = () => new Date().toISOString();
 
+export const STORE_TIMEZONE = 'America/Chicago';
+
+export function localDayKey(dateOrIso = new Date(), timeZone = STORE_TIMEZONE) {
+  const date = dateOrIso instanceof Date ? dateOrIso : new Date(dateOrIso);
+  if (!Number.isFinite(date.getTime())) return String(dateOrIso || '').slice(0, 10);
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(date);
+}
+
+function tzOffsetMsAt(utcMs, timeZone = STORE_TIMEZONE) {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hourCycle: 'h23',
+  }).formatToParts(new Date(utcMs));
+  const map = Object.fromEntries(parts.map((p) => [p.type, Number(p.value)]));
+  const asUtc = Date.UTC(map.year, map.month - 1, map.day, map.hour, map.minute, map.second);
+  return utcMs - asUtc;
+}
+
+export function localDayRangeUtc(day, timeZone = STORE_TIMEZONE) {
+  const [y, m, d] = String(day).split('-').map(Number);
+  const midnightUtc = Date.UTC(y, m - 1, d, 0, 0, 0, 0);
+  const nextMidnightUtc = Date.UTC(y, m - 1, d + 1, 0, 0, 0, 0);
+  const startMs = midnightUtc + tzOffsetMsAt(midnightUtc + 6 * 3600_000, timeZone);
+  const endMs = nextMidnightUtc + tzOffsetMsAt(nextMidnightUtc + 6 * 3600_000, timeZone) - 1;
+  return {
+    startIso: new Date(startMs).toISOString(),
+    endIso: new Date(endMs).toISOString(),
+  };
+}
+
 export const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, Math.max(0, ms)));
 
 export const jitter = (maxMs) => Math.floor(Math.random() * Math.max(0, maxMs));
