@@ -30,6 +30,8 @@ const state = {
   sites: [],
   siteId: 'giles',
   view: 'manager',
+  previousView: 'manager',
+  vehiclePage: { siteId: 'giles', vin: null, stock: null },
   storeTab: 'overview',
   managerStores: { giles: null, 'baton-rouge': null, bergeron: null },
   managerYear: null,
@@ -57,6 +59,28 @@ function withSite(path) {
 }
 
 const $ = (id) => document.getElementById(id);
+
+function vehicleRouteUrl(siteId, vin, stock = null) {
+  const site = encodeURIComponent(siteId || state.siteId || 'giles');
+  if (vin) return `/vehicle?site=${site}&vin=${encodeURIComponent(vin)}`;
+  if (stock) return `/vehicle/${encodeURIComponent(stock)}?site=${site}`;
+  return '/';
+}
+
+function vehicleLink(label, siteId, vin, { className = '', stock = null } = {}) {
+  if (!vin && !stock) return label;
+  const link = el('a', {
+    ...(className ? { className } : {}),
+    href: vehicleRouteUrl(siteId, vin, stock),
+    textContent: label,
+  });
+  link.addEventListener('click', (event) => {
+    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return;
+    event.preventDefault();
+    void openVehiclePage({ siteId: siteId || state.siteId || 'giles', vin, stock, push: true });
+  });
+  return link;
+}
 const numberFmt = new Intl.NumberFormat('en-US');
 const moneyFmt = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 0 });
 const relativeFmt = new Intl.RelativeTimeFormat('en', { numeric: 'auto' });
@@ -269,15 +293,11 @@ function createEventItem(item) {
   top.append(time);
 
   const actions = el('div', { className: 'event-actions' });
-  if (item.url) {
-    const link = el('a', {
-      className: 'btn btn-ghost btn-mini',
-      href: item.url,
-      target: '_blank',
-      rel: 'noopener noreferrer',
-      textContent: 'View vehicle',
-    });
-    actions.append(link);
+  const isVehicleEvent = item.vin && !['SCRAPE_FAILED', 'BASELINE_RESET'].includes(item.type);
+  if (isVehicleEvent) {
+    actions.append(
+      vehicleLink('View vehicle', state.siteId, item.vin, { className: 'btn btn-ghost btn-mini' }),
+    );
   }
   if (!item.seen) {
     const seenBtn = el('button', {
@@ -300,14 +320,8 @@ function createEventItem(item) {
   top.append(actions);
 
   const headline = el('h3');
-  if (item.url) {
-    const link = el('a', {
-      href: item.url,
-      target: '_blank',
-      rel: 'noopener noreferrer',
-      textContent: itemTitle(item),
-    });
-    headline.append(link);
+  if (isVehicleEvent) {
+    headline.append(vehicleLink(itemTitle(item), state.siteId, item.vin));
   } else {
     headline.textContent = itemTitle(item);
   }
@@ -524,7 +538,7 @@ function renderInventoryTable(table, rows, emptyText, { showGroup = false } = {}
     const row = el('tr', { className: 'clickable-row' });
     row.addEventListener('click', (event) => {
       if (event.target.closest('a, button')) return;
-      void openVehicleDrawer(state.siteId, item.vin);
+      void openVehiclePage({ siteId: state.siteId, vin: item.vin, push: true });
     });
     if (showGroup) {
       row.append(el('td', { textContent: GROUP_LABELS[item.group] || item.group || '—' }));
@@ -534,16 +548,7 @@ function renderInventoryTable(table, rows, emptyText, { showGroup = false } = {}
     const vehicle = el('td');
     const label =
       [item.year, item.make, item.model, item.trim].filter(Boolean).join(' ') || item.title || '—';
-    vehicle.append(
-      item.detailUrl
-        ? el('a', {
-            href: item.detailUrl,
-            target: '_blank',
-            rel: 'noopener noreferrer',
-            textContent: label,
-          })
-        : label,
-    );
+    vehicle.append(vehicleLink(label, state.siteId, item.vin, { stock: item.stock }));
     if (item.stock) vehicle.append(el('span', { className: 'sub', textContent: `Stock ${item.stock}` }));
     row.append(vehicle);
 
@@ -1262,14 +1267,7 @@ function renderManagerDiscounts() {
       [best.year, best.make, best.model, best.trim].filter(Boolean).join(' ') || best.title || '—';
     card.append(
       el('div', { className: 'manager-discount-title' }, [
-        best.detailUrl
-          ? el('a', {
-              href: best.detailUrl,
-              target: '_blank',
-              rel: 'noopener noreferrer',
-              textContent: titleText,
-            })
-          : titleText,
+        vehicleLink(titleText, best.siteId || 'giles', best.vin, { stock: best.stock }),
       ]),
     );
 
@@ -1339,28 +1337,27 @@ function renderManagerView(priceChanges, stalePreOwned) {
 
     const tbody = el('tbody');
     for (const item of priceChanges) {
-      const row = el('tr');
+      const row = el('tr', { className: 'clickable-row' });
       const payload = item.payload || {};
       const price = payload.price || {};
       const oldPrice = Number(price.old);
       const newPrice = Number(price.new);
       const delta = newPrice - oldPrice;
+      const itemSite = item.siteId || 'giles';
+      const itemVin = item.vin || payload.vin || null;
+      row.addEventListener('click', (event) => {
+        if (event.target.closest('a, button')) return;
+        if (itemVin || payload.stock) {
+          void openVehiclePage({ siteId: itemSite, vin: itemVin, stock: payload.stock, push: true });
+        }
+      });
 
       const vehicle = el('td');
       const label =
         [payload.year, payload.make, payload.model, payload.trim].filter(Boolean).join(' ') ||
         payload.title ||
         '—';
-      vehicle.append(
-        item.url
-          ? el('a', {
-              href: item.url,
-              target: '_blank',
-              rel: 'noopener noreferrer',
-              textContent: label,
-            })
-          : label,
-      );
+      vehicle.append(vehicleLink(label, itemSite, itemVin, { stock: payload.stock }));
       if (payload.stock) vehicle.append(el('span', { className: 'sub', textContent: `Stock ${payload.stock}` }));
       row.append(vehicle);
 
@@ -1389,15 +1386,9 @@ function renderManagerView(priceChanges, stalePreOwned) {
       row.append(el('td', { className: 'num', textContent: relativeTime(item.createdAt) }));
 
       const vdpCell = el('td');
-      if (item.url) {
+      if (itemVin || payload.stock) {
         vdpCell.append(
-          el('a', {
-            className: 'btn btn-ghost btn-mini',
-            href: item.url,
-            target: '_blank',
-            rel: 'noopener noreferrer',
-            textContent: 'View',
-          }),
+          vehicleLink('View', itemSite, itemVin, { className: 'btn btn-ghost btn-mini', stock: payload.stock }),
         );
       } else {
         vdpCell.textContent = '—';
@@ -1425,21 +1416,18 @@ function renderManagerView(priceChanges, stalePreOwned) {
 
     const tbody = el('tbody');
     for (const row of stalePreOwned) {
-      const tr = el('tr');
+      const tr = el('tr', { className: 'clickable-row' });
+      tr.addEventListener('click', (event) => {
+        if (event.target.closest('a, button')) return;
+        if (row.vin || row.stock) {
+          void openVehiclePage({ siteId: row.siteId || 'giles', vin: row.vin, stock: row.stock, push: true });
+        }
+      });
 
       const vehicle = el('td');
       const label =
         [row.year, row.make, row.model, row.trim].filter(Boolean).join(' ') || row.title || '—';
-      vehicle.append(
-        row.detailUrl
-          ? el('a', {
-              href: row.detailUrl,
-              target: '_blank',
-              rel: 'noopener noreferrer',
-              textContent: label,
-            })
-          : label,
-      );
+      vehicle.append(vehicleLink(label, row.siteId || 'giles', row.vin, { stock: row.stock }));
       if (row.stock) vehicle.append(el('span', { className: 'sub', textContent: `Stock ${row.stock}` }));
       tr.append(vehicle);
 
@@ -1457,15 +1445,9 @@ function renderManagerView(priceChanges, stalePreOwned) {
       tr.append(el('td', { className: 'num', textContent: row.daysOnLot != null ? `${row.daysOnLot}d` : '—' }));
 
       const vdpCell = el('td');
-      if (row.detailUrl) {
+      if (row.vin || row.stock) {
         vdpCell.append(
-          el('a', {
-            className: 'btn btn-ghost btn-mini',
-            href: row.detailUrl,
-            target: '_blank',
-            rel: 'noopener noreferrer',
-            textContent: 'View',
-          }),
+          vehicleLink('View', row.siteId || 'giles', row.vin, { className: 'btn btn-ghost btn-mini', stock: row.stock }),
         );
       } else {
         vdpCell.textContent = '—';
@@ -1668,16 +1650,18 @@ function selectSite(siteId) {
 }
 
 function selectView(view) {
-  if (!view || view === state.view) return;
+  if (!view || (view === state.view && window.location.pathname === '/')) return;
   state.view = view;
   try {
     localStorage.setItem('watcher.view', view);
   } catch {
     // private mode: selection just does not persist
   }
-  const address = new URL(window.location.href);
+  const address = new URL('/', window.location.origin);
+  if (state.siteId) address.searchParams.set('site', state.siteId);
   address.searchParams.set('view', view);
-  window.history.replaceState({}, '', address);
+  if (view === 'store' && state.storeTab) address.searchParams.set('tab', state.storeTab);
+  window.history.pushState({ view, siteId: state.siteId, storeTab: state.storeTab }, '', address);
   renderViewTabs();
   renderAll();
   if (view === 'manager') {
@@ -1782,9 +1766,10 @@ function renderAll() {
   const priceLogView = $('priceLogView');
   const soldLogView = $('soldLogView');
   const dailyView = $('dailyView');
+  const vehicleDetailView = $('vehicleDetailView');
   const hero = document.querySelector('.hero');
   const searchPanel = document.querySelector('.search-panel');
-  const storePanels = document.querySelectorAll('.panel:not(.manager-panel):not(.search-panel):not(.history-panel)');
+  const storePanels = document.querySelectorAll('.panel:not(.manager-panel):not(.search-panel):not(.history-panel):not(.vehicle-detail-panel)');
   const inStore = state.view === 'store';
   const tab = state.storeTab || 'overview';
 
@@ -1793,6 +1778,7 @@ function renderAll() {
   if (priceLogView) priceLogView.hidden = !(inStore && tab === 'price-log');
   if (soldLogView) soldLogView.hidden = !(inStore && tab === 'sold-log');
   if (dailyView) dailyView.hidden = !(inStore && tab === 'daily');
+  if (vehicleDetailView) vehicleDetailView.hidden = state.view !== 'vehicle';
   if (hero) hero.hidden = state.view !== 'manager' && !inStore;
   if (searchPanel) searchPanel.hidden = !(state.view === 'manager' || (inStore && tab === 'overview'));
   for (const panel of storePanels) panel.hidden = !(inStore && tab === 'overview');
@@ -2022,13 +2008,14 @@ function renderPriceLog() {
     const tbody = el('tbody');
     for (const item of s.items) {
       const tr = el('tr', { className: 'clickable-row' });
+      const itemSite = item.siteId || 'giles';
       tr.addEventListener('click', (event) => {
         if (event.target.closest('a, button')) return;
-        void openVehicleDrawer(item.siteId || 'giles', item.vin);
+        void openVehiclePage({ siteId: itemSite, vin: item.vin, stock: item.stock, push: true });
       });
       tr.append(el('td', { textContent: relativeTime(item.createdAt), title: fullTime(item.createdAt) }));
       tr.append(el('td', { textContent: storeLabel(item.siteId) }));
-      tr.append(el('td', { textContent: item.title || item.vin }));
+      tr.append(el('td', {}, [vehicleLink(item.title || item.vin, itemSite, item.vin, { stock: item.stock })]));
       tr.append(el('td', { className: 'num', textContent: item.stock || '—' }));
       tr.append(el('td', { className: 'vin', textContent: item.vin }));
       tr.append(
@@ -2056,14 +2043,8 @@ function renderPriceLog() {
       tr.append(deltaTd);
       const vdp = el('td');
       vdp.append(
-        item.url
-          ? el('a', {
-              className: 'btn btn-ghost btn-mini',
-              href: item.url,
-              target: '_blank',
-              rel: 'noopener noreferrer',
-              textContent: 'View',
-            })
+        item.vin || item.stock
+          ? vehicleLink('View', itemSite, item.vin, { className: 'btn btn-ghost btn-mini', stock: item.stock })
           : '—',
       );
       tr.append(vdp);
@@ -2129,27 +2110,22 @@ function renderSoldLog() {
     const tbody = el('tbody');
     for (const item of s.items) {
       const tr = el('tr', { className: 'clickable-row' });
+      const itemSite = item.siteId || 'giles';
       tr.addEventListener('click', (event) => {
         if (event.target.closest('a, button')) return;
-        void openVehicleDrawer(item.siteId || 'giles', item.vin);
+        void openVehiclePage({ siteId: itemSite, vin: item.vin, stock: item.stock, push: true });
       });
       tr.append(el('td', { textContent: relativeTime(item.removedAt), title: fullTime(item.removedAt) }));
       tr.append(el('td', { textContent: storeLabel(item.siteId) }));
-      tr.append(el('td', { textContent: item.title || item.vin }));
+      tr.append(el('td', {}, [vehicleLink(item.title || item.vin, itemSite, item.vin, { stock: item.stock })]));
       tr.append(el('td', { className: 'num', textContent: item.stock || '—' }));
       tr.append(el('td', { className: 'vin', textContent: item.vin }));
       tr.append(el('td', { className: 'num', textContent: item.lastPrice != null ? moneyFmt.format(item.lastPrice) : '—' }));
       tr.append(el('td', { textContent: item.firstSeenAt ? relativeTime(item.firstSeenAt) : '—' }));
       const vdp = el('td');
       vdp.append(
-        item.url
-          ? el('a', {
-              className: 'btn btn-ghost btn-mini',
-              href: item.url,
-              target: '_blank',
-              rel: 'noopener noreferrer',
-              textContent: 'View',
-            })
+        item.vin || item.stock
+          ? vehicleLink('View', itemSite, item.vin, { className: 'btn btn-ghost btn-mini', stock: item.stock })
           : '—',
       );
       tr.append(vdp);
@@ -2165,172 +2141,268 @@ function renderSoldLog() {
   if (next) next.disabled = s.offset + s.limit >= s.total;
 }
 
+function timelineEntryText(entry) {
+  if (entry.kind === 'event') {
+    const p = entry.payload || {};
+    if (entry.type === 'PRICE_CHANGED' && p.price) {
+      const oldP = p.price.old != null ? Number(p.price.old) : null;
+      const newP = p.price.new != null ? Number(p.price.new) : null;
+      const delta = p.price.delta != null ? Number(p.price.delta) : oldP != null && newP != null ? newP - oldP : null;
+      if (oldP != null && newP != null) {
+        const sign = delta != null && delta >= 0 ? '+' : '';
+        const pct = oldP > 0 && delta != null ? ` (${sign}${Math.round((delta / oldP) * 1000) / 10}%)` : '';
+        const deltaStr = delta != null ? ` · ${sign}${moneyFmt.format(delta)}${pct}` : '';
+        return `${moneyFmt.format(oldP)} → ${moneyFmt.format(newP)}${deltaStr}`;
+      }
+    }
+    if (entry.type === 'STATUS_CHANGED' && p.status) {
+      const base = `${p.status.old || '—'} → ${p.status.new || '—'}`;
+      return p.stock ? `${base} · Stock #${p.stock}` : base;
+    }
+    return entry.message || entry.type;
+  }
+  const parts = [];
+  if (entry.prevCondition !== entry.condition) {
+    parts.push(
+      `Group ${GROUP_LABELS[entry.prevCondition] || entry.prevCondition || '—'} → ${
+        GROUP_LABELS[entry.condition] || entry.condition || '—'
+      }`,
+    );
+  }
+  if (entry.prevStatus !== entry.status) {
+    parts.push(`Status ${entry.prevStatus || '—'} → ${entry.status || '—'}`);
+  }
+  if (entry.prevStock !== entry.stock) {
+    parts.push(`Stock ${entry.prevStock || 'none'} → ${entry.stock || 'none'}`);
+  }
+  if (entry.prevPrice !== entry.price) {
+    parts.push(
+      `Price ${entry.prevPrice != null ? moneyFmt.format(entry.prevPrice) : '—'} → ${
+        entry.price != null ? moneyFmt.format(entry.price) : '—'
+      }`,
+    );
+  }
+  return (
+    parts.join(' · ') ||
+    [entry.price != null ? moneyFmt.format(entry.price) : 'No price', entry.status, entry.stock ? `Stock ${entry.stock}` : null]
+      .filter(Boolean)
+      .join(' · ')
+  );
+}
+
+function renderVehicleDetailBody(body, data, siteId, vin) {
+  const v = data.vehicle;
+  const resolvedVin = v?.vin || data.vin || vin || '—';
+
+  const specs = [
+    ['Store', storeLabel(siteId)],
+    ['Year', v?.year ?? '—'],
+    ['Model', v?.model ?? '—'],
+    ['Trim', v?.trim ?? '—'],
+    ['Stock #', v?.stock || '—'],
+    ['VIN', resolvedVin, 'vin'],
+    ['MSRP', v?.msrp != null ? moneyFmt.format(v.msrp) : '—'],
+    ['Advertised Price', v?.price != null ? moneyFmt.format(v.price) : '—'],
+    ['Group', v?.group ? GROUP_LABELS[v.group] || v.group : '—'],
+    ['Status', v?.removedAt ? 'Removed / Sold' : v?.status || '—'],
+    ['First Seen', v?.firstSeenAt ? fullTime(v.firstSeenAt) : '—'],
+    ['Last Seen', v?.lastSeenAt ? fullTime(v.lastSeenAt) : '—'],
+  ];
+  if (v?.removedAt) {
+    specs.push(['Removed / Sold', fullTime(v.removedAt)]);
+  }
+
+  const dl = el('dl', { className: 'vehicle-spec-grid' });
+  for (const [label, value, cls] of specs) {
+    dl.append(
+      el('div', {}, [
+        el('dt', { textContent: label }),
+        el('dd', { ...(cls ? { className: cls } : {}), textContent: String(value) }),
+      ]),
+    );
+  }
+  body.append(dl);
+
+  const timeline = data.timeline || [];
+  const timelineSec = el('div', { className: 'drawer-section' }, [
+    el('h3', { textContent: `Timeline (${timeline.length})` }),
+  ]);
+  const list = el('ul', { className: 'timeline-list' });
+  if (!timeline.length) {
+    list.append(el('li', { className: 'muted small', textContent: 'No changes recorded yet.' }));
+  } else {
+    for (const entry of timeline) {
+      const meta = entry.kind === 'event' ? metaFor(entry.type) : { label: 'Snapshot', cls: 'status' };
+      const li = el('li', { className: 'timeline-item' });
+      li.append(
+        el('div', { className: 'timeline-item-head' }, [
+          el('span', { className: `pill ${meta.cls}`, textContent: meta.label }),
+          el('span', { textContent: fullTime(entry.at) }),
+        ]),
+      );
+      li.append(el('div', { textContent: timelineEntryText(entry) }));
+      list.append(li);
+    }
+  }
+  timelineSec.append(list);
+  body.append(timelineSec);
+
+  // Per-VIN Notes
+  const notesSec = el('div', { className: 'drawer-section' }, [el('h3', { textContent: 'Vehicle Notes' })]);
+  const noteRow = el('div', { className: 'history-controls' });
+  const noteInput = el('input', { type: 'text', className: 'search-input', placeholder: 'Add note for this VIN…' });
+  const noteBtn = el('button', { type: 'button', className: 'btn btn-primary btn-mini', textContent: 'Save' });
+  const notesUl = el('ul', { className: 'timeline-list' });
+  const renderNotesUl = (items) => {
+    notesUl.textContent = '';
+    for (const n of items || []) {
+      const del = el('button', { type: 'button', className: 'btn btn-ghost btn-mini', textContent: '×' });
+      del.addEventListener('click', async () => {
+        await api(`/api/notes?site=${encodeURIComponent(siteId)}&id=${n.id}`, { method: 'DELETE' });
+        const next = await api(`/api/notes?site=${encodeURIComponent(siteId)}&vin=${encodeURIComponent(resolvedVin)}`);
+        renderNotesUl(next.items);
+      });
+      notesUl.append(
+        el('li', { className: 'timeline-item' }, [
+          el('div', { className: 'timeline-item-head' }, [el('span', { textContent: fullTime(n.createdAt) }), del]),
+          el('div', { textContent: n.body }),
+        ]),
+      );
+    }
+  };
+  renderNotesUl(data.notes || []);
+  noteBtn.addEventListener('click', async () => {
+    if (!noteInput.value.trim()) return;
+    const res = await api(`/api/notes?site=${encodeURIComponent(siteId)}`, {
+      method: 'POST',
+      body: JSON.stringify({ vin: resolvedVin, body: noteInput.value.trim() }),
+    });
+    noteInput.value = '';
+    renderNotesUl(res.items);
+  });
+  noteRow.append(noteInput, noteBtn);
+  notesSec.append(noteRow, notesUl);
+  body.append(notesSec);
+
+  // Facebook Marketplace Flag & Price
+  const mpSec = el('div', { className: 'drawer-section' }, [el('h3', { textContent: 'Facebook Marketplace' })]);
+  const mpRow = el('div', { className: 'history-controls' });
+  const fbPriceIn = el('input', {
+    type: 'number',
+    placeholder: 'FB Price ($)',
+    value: data.marketplace?.fbPrice != null ? String(data.marketplace.fbPrice) : '',
+  });
+  const fbUrlIn = el('input', {
+    type: 'url',
+    className: 'search-input',
+    placeholder: 'FB listing URL (optional)',
+    value: data.marketplace?.fbUrl || '',
+  });
+  const fbSave = el('button', { type: 'button', className: 'btn btn-primary btn-mini', textContent: 'Save FB' });
+  const fbClear = el('button', { type: 'button', className: 'btn btn-ghost btn-mini', textContent: 'Remove' });
+  fbSave.addEventListener('click', async () => {
+    await api(`/api/marketplace?site=${encodeURIComponent(siteId)}`, {
+      method: 'POST',
+      body: JSON.stringify({
+        vin: resolvedVin,
+        fbPrice: fbPriceIn.value ? Number(fbPriceIn.value) : null,
+        fbUrl: fbUrlIn.value.trim() || null,
+      }),
+    });
+    void load({ quiet: true });
+  });
+  fbClear.addEventListener('click', async () => {
+    await api(`/api/marketplace?site=${encodeURIComponent(siteId)}&vin=${encodeURIComponent(resolvedVin)}`, {
+      method: 'DELETE',
+    });
+    fbPriceIn.value = '';
+    fbUrlIn.value = '';
+    void load({ quiet: true });
+  });
+  mpRow.append(fbPriceIn, fbUrlIn, fbSave, fbClear);
+  mpSec.append(mpRow);
+  body.append(mpSec);
+}
+
+async function openVehiclePage({ siteId = state.siteId || 'giles', vin = null, stock = null, push = true } = {}) {
+  const title = $('vehicleDetailTitle');
+  const subtitle = $('vehicleDetailSubtitle');
+  const breadcrumb = $('vehicleDetailBreadcrumb');
+  const actions = $('vehicleDetailActions');
+  const body = $('vehicleDetailBody');
+  if (!body) return;
+
+  if (state.view !== 'vehicle') state.previousView = state.view;
+  state.view = 'vehicle';
+  state.siteId = siteId || state.siteId || 'giles';
+  state.vehiclePage = { siteId: state.siteId, vin, stock };
+
+  if (push) {
+    state.hasPushedVehicle = true;
+    window.history.pushState(
+      { view: 'vehicle', siteId: state.siteId, vin, stock },
+      '',
+      vehicleRouteUrl(state.siteId, vin, stock),
+    );
+  }
+
+  closeVehicleDrawer();
+  renderAll();
+  window.scrollTo({ top: 0, behavior: 'instant' });
+
+  const labelId = vin || (stock ? `Stock #${stock}` : 'Vehicle');
+  if (breadcrumb) breadcrumb.textContent = `${storeLabel(state.siteId)} · ${labelId}`;
+  if (title) title.textContent = labelId;
+  if (subtitle) subtitle.textContent = 'Loading vehicle history…';
+  if (actions) actions.textContent = '';
+  body.textContent = '';
+
+  try {
+    const query = new URLSearchParams({ site: state.siteId });
+    if (vin) query.set('vin', vin);
+    else if (stock) query.set('stock', stock);
+    const data = await api(`/api/vehicle?${query.toString()}`);
+    const v = data.vehicle;
+    const resolvedVin = v?.vin || data.vin || vin;
+    state.vehiclePage.vin = resolvedVin;
+
+    if (breadcrumb) breadcrumb.textContent = `${storeLabel(state.siteId)} · ${resolvedVin}`;
+    if (title) title.textContent = v?.title || resolvedVin;
+    if (subtitle) {
+      subtitle.textContent = [
+        storeLabel(state.siteId),
+        resolvedVin,
+        v?.stock ? `Stock #${v.stock}` : null,
+        v?.removedAt ? 'Removed / Sold' : v?.status || null,
+      ]
+        .filter(Boolean)
+        .join(' · ');
+    }
+    if (actions && v?.detailUrl) {
+      actions.append(
+        el('a', {
+          className: 'btn btn-ghost',
+          href: v.detailUrl,
+          target: '_blank',
+          rel: 'noopener noreferrer',
+          textContent: 'View on dealer site',
+        }),
+      );
+    }
+    renderVehicleDetailBody(body, data, state.siteId, resolvedVin);
+  } catch (error) {
+    if (subtitle) subtitle.textContent = storeLabel(state.siteId);
+    body.append(el('p', { className: 'muted small', textContent: `Failed to load vehicle history: ${error.message}` }));
+  }
+}
+
 function closeVehicleDrawer() {
   const backdrop = $('vehicleDrawerBackdrop');
   if (backdrop) backdrop.hidden = true;
 }
 
 async function openVehicleDrawer(siteId, vin) {
-  const backdrop = $('vehicleDrawerBackdrop');
-  const title = $('drawerTitle');
-  const subtitle = $('drawerSubtitle');
-  const body = $('drawerBody');
-  if (!backdrop || !body) return;
-
-  backdrop.hidden = false;
-  if (title) title.textContent = vin;
-  if (subtitle) subtitle.textContent = `${storeLabel(siteId)} · Loading history…`;
-  body.textContent = '';
-
-  try {
-    const data = await api(`/api/vehicle?site=${encodeURIComponent(siteId)}&vin=${encodeURIComponent(vin)}`);
-    const v = data.vehicle;
-    if (title) title.textContent = v?.title || vin;
-    if (subtitle) {
-      subtitle.textContent = [storeLabel(siteId), vin, v?.stock ? `Stock #${v.stock}` : null, v?.status]
-        .filter(Boolean)
-        .join(' · ');
-    }
-
-    if (v) {
-      const summary = el('div', { className: 'drawer-section' }, [
-        el('h3', { textContent: 'Current Snapshot' }),
-        el('p', {
-          className: 'small',
-          textContent: [
-            v.price != null ? `Price ${moneyFmt.format(v.price)}` : null,
-            v.msrp != null ? `MSRP ${moneyFmt.format(v.msrp)}` : null,
-            v.discount != null ? `Discount ${moneyFmt.format(v.discount)}` : null,
-            v.mileage != null ? `${numberFmt.format(v.mileage)} mi` : null,
-          ]
-            .filter(Boolean)
-            .join(' · ') || 'No pricing data.',
-        }),
-      ]);
-      if (v.detailUrl) {
-        summary.append(
-          el('a', {
-            className: 'btn btn-ghost btn-mini',
-            href: v.detailUrl,
-            target: '_blank',
-            rel: 'noopener noreferrer',
-            textContent: 'Open VDP',
-          }),
-        );
-      }
-      body.append(summary);
-    }
-
-    const timelineSec = el('div', { className: 'drawer-section' }, [
-      el('h3', { textContent: `Timeline (${(data.timeline || []).length})` }),
-    ]);
-    const list = el('ul', { className: 'timeline-list' });
-    if (!(data.timeline || []).length) {
-      list.append(el('li', { className: 'muted small', textContent: 'No recorded events or snapshots yet.' }));
-    } else {
-      for (const entry of data.timeline) {
-        const li = el('li', { className: 'timeline-item' });
-        li.append(
-          el('div', { className: 'timeline-item-head' }, [
-            el('strong', { textContent: entry.kind === 'event' ? entry.type : 'SNAPSHOT' }),
-            el('span', { textContent: fullTime(entry.at) }),
-          ]),
-        );
-        const detail =
-          entry.kind === 'event'
-            ? entry.message
-            : [
-                entry.price != null ? moneyFmt.format(entry.price) : 'No price',
-                entry.status || null,
-                entry.stock ? `Stock ${entry.stock}` : null,
-              ]
-                .filter(Boolean)
-                .join(' · ');
-        li.append(el('div', { textContent: detail }));
-        list.append(li);
-      }
-    }
-    timelineSec.append(list);
-    body.append(timelineSec);
-
-    // Per-VIN Notes
-    const notesSec = el('div', { className: 'drawer-section' }, [el('h3', { textContent: 'Vehicle Notes' })]);
-    const noteRow = el('div', { className: 'history-controls' });
-    const noteInput = el('input', { type: 'text', className: 'search-input', placeholder: 'Add note for this VIN…' });
-    const noteBtn = el('button', { type: 'button', className: 'btn btn-primary btn-mini', textContent: 'Save' });
-    const notesUl = el('ul', { className: 'timeline-list' });
-    const renderNotesUl = (items) => {
-      notesUl.textContent = '';
-      for (const n of items || []) {
-        const del = el('button', { type: 'button', className: 'btn btn-ghost btn-mini', textContent: '×' });
-        del.addEventListener('click', async () => {
-          await api(`/api/notes?site=${encodeURIComponent(siteId)}&id=${n.id}`, { method: 'DELETE' });
-          const next = await api(`/api/notes?site=${encodeURIComponent(siteId)}&vin=${encodeURIComponent(vin)}`);
-          renderNotesUl(next.items);
-        });
-        notesUl.append(
-          el('li', { className: 'timeline-item' }, [
-            el('div', { className: 'timeline-item-head' }, [el('span', { textContent: fullTime(n.createdAt) }), del]),
-            el('div', { textContent: n.body }),
-          ]),
-        );
-      }
-    };
-    renderNotesUl(data.notes || []);
-    noteBtn.addEventListener('click', async () => {
-      if (!noteInput.value.trim()) return;
-      const res = await api(`/api/notes?site=${encodeURIComponent(siteId)}`, {
-        method: 'POST',
-        body: JSON.stringify({ vin, body: noteInput.value.trim() }),
-      });
-      noteInput.value = '';
-      renderNotesUl(res.items);
-    });
-    noteRow.append(noteInput, noteBtn);
-    notesSec.append(noteRow, notesUl);
-    body.append(notesSec);
-
-    // Facebook Marketplace Flag & Price
-    const mpSec = el('div', { className: 'drawer-section' }, [el('h3', { textContent: 'Facebook Marketplace' })]);
-    const mpRow = el('div', { className: 'history-controls' });
-    const fbPriceIn = el('input', {
-      type: 'number',
-      placeholder: 'FB Price ($)',
-      value: data.marketplace?.fbPrice != null ? String(data.marketplace.fbPrice) : '',
-    });
-    const fbUrlIn = el('input', {
-      type: 'url',
-      className: 'search-input',
-      placeholder: 'FB listing URL (optional)',
-      value: data.marketplace?.fbUrl || '',
-    });
-    const fbSave = el('button', { type: 'button', className: 'btn btn-primary btn-mini', textContent: 'Save FB' });
-    const fbClear = el('button', { type: 'button', className: 'btn btn-ghost btn-mini', textContent: 'Remove' });
-    fbSave.addEventListener('click', async () => {
-      await api(`/api/marketplace?site=${encodeURIComponent(siteId)}`, {
-        method: 'POST',
-        body: JSON.stringify({
-          vin,
-          fbPrice: fbPriceIn.value ? Number(fbPriceIn.value) : null,
-          fbUrl: fbUrlIn.value.trim() || null,
-        }),
-      });
-      void load({ quiet: true });
-    });
-    fbClear.addEventListener('click', async () => {
-      await api(`/api/marketplace?site=${encodeURIComponent(siteId)}&vin=${encodeURIComponent(vin)}`, {
-        method: 'DELETE',
-      });
-      fbPriceIn.value = '';
-      fbUrlIn.value = '';
-      void load({ quiet: true });
-    });
-    mpRow.append(fbPriceIn, fbUrlIn, fbSave, fbClear);
-    mpSec.append(mpRow);
-    body.append(mpSec);
-  } catch (error) {
-    body.append(el('p', { className: 'muted small', textContent: `Failed to load vehicle history: ${error.message}` }));
-  }
+  await openVehiclePage({ siteId, vin, push: true });
 }
 
 async function loadDailyView() {
@@ -2441,6 +2513,14 @@ $('managerNoteAddBtn')?.addEventListener('click', async () => {
 });
 
 $('feedLoadMoreBtn')?.addEventListener('click', () => void loadMoreFeed());
+$('vehicleBackBtn')?.addEventListener('click', () => {
+  if (state.hasPushedVehicle) {
+    state.hasPushedVehicle = false;
+    window.history.back();
+  } else {
+    selectView(state.previousView || 'manager');
+  }
+});
 $('drawerCloseBtn')?.addEventListener('click', closeVehicleDrawer);
 $('vehicleDrawerBackdrop')?.addEventListener('click', (event) => {
   if (event.target === $('vehicleDrawerBackdrop')) closeVehicleDrawer();
@@ -2517,6 +2597,56 @@ if ('serviceWorker' in navigator) {
   navigator.serviceWorker.register('/sw.js').catch(() => {});
 }
 
+function parseVehicleRoute(locationHref = window.location.href) {
+  const url = new URL(locationHref);
+  const params = url.searchParams;
+  const vinParam = params.get('vin');
+  const stockParam = params.get('stock');
+  const siteParam = params.get('site');
+  if (url.pathname === '/vehicle' || url.pathname.startsWith('/vehicle/') || vinParam || stockParam) {
+    let vin = vinParam || null;
+    let stock = stockParam || null;
+    if (!vin && !stock && url.pathname.startsWith('/vehicle/')) {
+      const slug = decodeURIComponent(url.pathname.slice('/vehicle/'.length).replace(/\/+$/, ''));
+      if (slug) {
+        if (/^[A-HJ-NPR-Z0-9]{17}$/i.test(slug)) vin = slug.toUpperCase();
+        else stock = slug;
+      }
+    }
+    if (vin || stock) return { siteId: siteParam || null, vin, stock };
+  }
+  return null;
+}
+
+window.addEventListener('popstate', () => {
+  const route = parseVehicleRoute();
+  if (route) {
+    void openVehiclePage({
+      siteId: route.siteId || state.siteId || 'giles',
+      vin: route.vin,
+      stock: route.stock,
+      push: false,
+    });
+    return;
+  }
+  const params = new URL(window.location.href).searchParams;
+  const requestedView = params.get('view');
+  const requestedTab = params.get('tab');
+  const requestedSite = params.get('site');
+  if (requestedSite) state.siteId = requestedSite;
+  state.view = ['store', 'manager'].includes(requestedView) ? requestedView : 'manager';
+  if (['overview', 'price-log', 'sold-log', 'daily'].includes(requestedTab)) {
+    state.storeTab = requestedTab;
+  }
+  renderAll();
+  if (state.view === 'manager') void loadManagerView();
+  else if (state.view === 'store') {
+    if (state.storeTab === 'price-log') void loadPriceLog();
+    else if (state.storeTab === 'sold-log') void loadSoldLog();
+    else if (state.storeTab === 'daily') void loadDailyView();
+  }
+});
+
 async function init() {
   await loadSites();
   const params = new URL(window.location.href).searchParams;
@@ -2542,10 +2672,21 @@ async function init() {
       // private mode
     }
   }
+  const vehicleRoute = parseVehicleRoute();
   renderViewTabs();
   renderStoreSubtabs();
   renderSiteTabs();
   renderSiteHeader();
+  if (vehicleRoute) {
+    await openVehiclePage({
+      siteId: vehicleRoute.siteId || state.siteId,
+      vin: vehicleRoute.vin,
+      stock: vehicleRoute.stock,
+      push: false,
+    });
+    void load({ quiet: true });
+    return;
+  }
   await load();
   if (state.view === 'store') {
     if (state.storeTab === 'price-log') void loadPriceLog();

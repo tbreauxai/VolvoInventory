@@ -629,6 +629,55 @@ td.is-cheapest { background: rgba(16, 185, 129, 0.08); }
 .clickable-row { cursor: pointer; }
 .clickable-row:hover td { background: #f8fafc; }
 
+.vehicle-detail-head {
+  align-items: flex-start;
+  margin-bottom: 16px;
+}
+.vehicle-detail-nav {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 8px;
+}
+.vehicle-detail-title {
+  margin: 0 0 4px;
+  font-size: 22px;
+  line-height: 1.25;
+}
+.vehicle-detail-body {
+  display: grid;
+  gap: 20px;
+}
+.vehicle-spec-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 10px 14px;
+  margin: 0;
+  padding: 14px 16px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: #f8fafc;
+}
+.vehicle-spec-grid div {
+  display: grid;
+  gap: 2px;
+}
+.vehicle-spec-grid dt {
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--muted);
+}
+.vehicle-spec-grid dd {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+}
+.vehicle-spec-grid dd.vin {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12.5px;
+}
+
 @media (max-width: 820px) {
   .manager-compare-grid { grid-template-columns: 1fr; }
 }

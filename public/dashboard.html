@@ -345,6 +345,21 @@
         <div id="dailyContent"></div>
       </section>
 
+      <section class="panel vehicle-detail-panel" id="vehicleDetailView" aria-labelledby="vehicleDetailTitle" hidden>
+        <div class="panel-head vehicle-detail-head">
+          <div>
+            <div class="vehicle-detail-nav">
+              <button class="btn btn-ghost btn-mini" id="vehicleBackBtn" type="button">← Back</button>
+              <span class="muted small" id="vehicleDetailBreadcrumb">—</span>
+            </div>
+            <h1 class="vehicle-detail-title" id="vehicleDetailTitle">Vehicle History</h1>
+            <p class="muted small" id="vehicleDetailSubtitle">—</p>
+          </div>
+          <div class="panel-actions" id="vehicleDetailActions"></div>
+        </div>
+        <div id="vehicleDetailBody" class="vehicle-detail-body"></div>
+      </section>
+
       <div class="drawer-backdrop" id="vehicleDrawerBackdrop" hidden>
         <aside class="vehicle-drawer" id="vehicleDrawer" role="dialog" aria-modal="true" aria-labelledby="drawerTitle">
           <div class="drawer-head">

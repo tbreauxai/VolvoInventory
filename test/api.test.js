@@ -590,3 +590,111 @@ test('price-log, sold-log, vehicle, and changes beforeId pagination work', async
     await stop(context);
   }
 });
+
+test('in-app vehicle route serves dashboard, resolves stock #, preserves status history, and handles empty timeline', async () => {
+  const context = await startServer();
+  try {
+    // 1. /vehicle and /vehicle/55738 serve dashboard.html
+    const routeRes = await fetch(`${context.base}/vehicle?site=giles&vin=YV4L12RK0T1055738`);
+    assert.equal(routeRes.status, 200);
+    assert.match(routeRes.headers.get('content-type') || '', /text\/html/);
+    assert.match(await routeRes.text(), /vehicleDetailView/);
+
+    const stockRouteRes = await fetch(`${context.base}/vehicle/55738`);
+    assert.equal(stockRouteRes.status, 200);
+    assert.match(await stockRouteRes.text(), /vehicleDetailView/);
+
+    // 2. Seed Demo XC60 stock 55738 losing stock (Dec 6) and regaining stock (Dec 7), never sold
+    const demoVin = 'YV4L12RK0T1055738';
+    const poll1 = context.db.startPoll({ trigger: 'manual' });
+    context.db.finishPoll(poll1, { status: 'ok', vehiclesSeen: 2 });
+    const insertVeh = context.db.db.prepare(
+      'INSERT INTO vehicles (vin, first_seen_at, last_seen_at, last_poll_id, missing_polls, removed_at, record_json) VALUES (?, ?, ?, ?, 0, NULL, ?)',
+    );
+    insertVeh.run(
+      demoVin,
+      '2026-12-05T12:00:00.000Z',
+      '2026-12-07T12:00:00.000Z',
+      poll1,
+      JSON.stringify({
+        vin: demoVin,
+        title: '2026 Volvo XC60 Plus',
+        year: 2026,
+        make: 'Volvo',
+        model: 'XC60',
+        trim: 'Plus',
+        stock: '55738',
+        condition: 'Loaner',
+        status: 'On The Lot',
+        price: 54000,
+        msrp: 58000,
+        detailUrl: 'https://www.gilesvolvocars.com/demo-55738.htm',
+      }),
+    );
+    insertVeh.run(
+      'YV4L12RK0T1099001',
+      '2026-12-05T12:00:00.000Z',
+      '2026-12-05T12:00:00.000Z',
+      poll1,
+      JSON.stringify({
+        vin: 'YV4L12RK0T1099001',
+        title: '2026 Volvo XC90 Core',
+        year: 2026,
+        make: 'Volvo',
+        model: 'XC90',
+        trim: 'Core',
+        stock: '99001',
+        condition: 'New',
+        status: 'On The Lot',
+        price: 62000,
+        msrp: 65000,
+      }),
+    );
+
+    context.db.insertEvent({
+      pollId: poll1,
+      vin: demoVin,
+      type: 'STATUS_CHANGED',
+      priority: 60,
+      message: 'Status On The Lot → In Transit — 2026 Volvo XC60 Plus',
+      url: 'https://www.gilesvolvocars.com/demo-55738.htm',
+      createdAt: '2026-12-06T12:00:00.000Z',
+      payload: {
+        stock: null,
+        status: { old: 'On The Lot', new: 'In Transit', arrivedOnLot: false },
+      },
+    });
+    context.db.insertEvent({
+      pollId: poll1,
+      vin: demoVin,
+      type: 'STATUS_CHANGED',
+      priority: 100,
+      message: 'Status In Transit → On The Lot (arrived) — 2026 Volvo XC60 Plus',
+      url: 'https://www.gilesvolvocars.com/demo-55738.htm',
+      createdAt: '2026-12-07T12:00:00.000Z',
+      payload: {
+        stock: '55738',
+        status: { old: 'In Transit', new: 'On The Lot', arrivedOnLot: true },
+      },
+    });
+
+    const demoRes = await (await fetch(`${context.base}/api/vehicle?stock=55738`)).json();
+    assert.equal(demoRes.ok, true);
+    assert.equal(demoRes.vin, demoVin);
+    assert.equal(demoRes.vehicle.removedAt, null);
+    assert.equal(demoRes.timeline.length, 2);
+    assert.equal(demoRes.timeline[0].type, 'STATUS_CHANGED');
+    assert.equal(demoRes.timeline[0].at, '2026-12-07T12:00:00.000Z');
+    assert.equal(demoRes.timeline[1].type, 'STATUS_CHANGED');
+    assert.equal(demoRes.timeline[1].at, '2026-12-06T12:00:00.000Z');
+    assert.equal(demoRes.timeline.some((e) => e.type === 'REMOVED_OR_SOLD'), false);
+
+    // 3. Vehicle with no history yet shows current details + firstSeenAt and empty timeline
+    const noHistRes = await (await fetch(`${context.base}/api/vehicle?vin=YV4L12RK0T1099001`)).json();
+    assert.equal(noHistRes.ok, true);
+    assert.equal(noHistRes.vehicle.firstSeenAt, '2026-12-05T12:00:00.000Z');
+    assert.deepEqual(noHistRes.timeline, []);
+  } finally {
+    await stop(context);
+  }
+});

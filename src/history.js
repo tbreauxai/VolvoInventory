@@ -200,11 +200,42 @@ export async function querySoldLog(
   };
 }
 
+async function resolveVinByStock(db, { siteId, stock, hasSiteColumn }) {
+  const cleanStock = String(stock || '').trim().toLowerCase();
+  if (!cleanStock) return null;
+  const like = `%${cleanStock}%`;
+  const vehicleSql = hasSiteColumn
+    ? 'SELECT vin, record_json FROM vehicles WHERE site_id = ? AND LOWER(record_json) LIKE ? ORDER BY last_seen_at DESC'
+    : 'SELECT vin, record_json FROM vehicles WHERE LOWER(record_json) LIKE ? ORDER BY last_seen_at DESC';
+  const vehicleRows = await dbAll(db, vehicleSql, hasSiteColumn ? [siteId, like] : [like]);
+  for (const row of vehicleRows) {
+    const rec = parseJson(row.record_json, {});
+    if (String(rec.stock || '').trim().toLowerCase() === cleanStock) {
+      return row.vin;
+    }
+  }
+  const snapSql = hasSiteColumn
+    ? 'SELECT vin, stock, record_json FROM snapshots WHERE site_id = ? AND (LOWER(COALESCE(stock, \'\')) = ? OR LOWER(record_json) LIKE ?) ORDER BY captured_at DESC LIMIT 20'
+    : 'SELECT vin, stock, record_json FROM snapshots WHERE (LOWER(COALESCE(stock, \'\')) = ? OR LOWER(record_json) LIKE ?) ORDER BY captured_at DESC LIMIT 20';
+  const snapRows = await dbAll(db, snapSql, hasSiteColumn ? [siteId, cleanStock, like] : [cleanStock, like]);
+  for (const row of snapRows) {
+    const rec = parseJson(row.record_json, {});
+    const rowStock = String(row.stock || rec.stock || '').trim().toLowerCase();
+    if (rowStock === cleanStock) {
+      return row.vin;
+    }
+  }
+  return null;
+}
+
 export async function queryVehicleHistory(
   db,
-  { siteId = 'giles', vin, hasSiteColumn = true, newSourceIds = ['new'] } = {},
+  { siteId = 'giles', vin = null, stock = null, hasSiteColumn = true, newSourceIds = ['new'] } = {},
 ) {
-  const cleanVin = String(vin || '').trim().toUpperCase();
+  let cleanVin = String(vin || '').trim().toUpperCase();
+  if (!cleanVin && stock) {
+    cleanVin = (await resolveVinByStock(db, { siteId, stock, hasSiteColumn })) || '';
+  }
   if (!cleanVin) return null;
 
   const vehicleSql = hasSiteColumn
@@ -254,13 +285,17 @@ export async function queryVehicleHistory(
       discount: row.discount != null ? Number(row.discount) : record.discount ?? null,
       status: row.status ?? (record.stock ? record.status ?? null : 'In Transit'),
       stock: row.stock ?? record.stock ?? null,
+      condition: record.condition ?? null,
     };
   });
 
   const timeline = [];
+  const eventTimestamps = new Set();
   for (const ev of events) {
+    eventTimestamps.add(ev.createdAt);
     timeline.push({
       kind: 'event',
+      id: ev.id,
       at: ev.createdAt,
       type: ev.type,
       message: ev.message,
@@ -270,8 +305,12 @@ export async function queryVehicleHistory(
   let prevSnap = null;
   for (const snap of snapshots) {
     const changed =
-      !prevSnap || prevSnap.price !== snap.price || prevSnap.status !== snap.status || prevSnap.stock !== snap.stock;
-    if (changed) {
+      prevSnap &&
+      (prevSnap.price !== snap.price ||
+        prevSnap.status !== snap.status ||
+        prevSnap.stock !== snap.stock ||
+        prevSnap.condition !== snap.condition);
+    if (changed && !eventTimestamps.has(snap.capturedAt)) {
       timeline.push({
         kind: 'snapshot',
         at: snap.capturedAt,
@@ -280,9 +319,23 @@ export async function queryVehicleHistory(
         discount: snap.discount,
         status: snap.status,
         stock: snap.stock,
+        condition: snap.condition,
+        prevPrice: prevSnap.price,
+        prevStatus: prevSnap.status,
+        prevStock: prevSnap.stock,
+        prevCondition: prevSnap.condition,
       });
-      prevSnap = snap;
     }
+    prevSnap = snap;
+  }
+  if (vehicleRow?.removed_at && !events.some((ev) => ev.type === 'REMOVED_OR_SOLD')) {
+    timeline.push({
+      kind: 'event',
+      at: vehicleRow.removed_at,
+      type: 'REMOVED_OR_SOLD',
+      message: 'Removed or sold',
+      payload: {},
+    });
   }
   timeline.sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
 

@@ -180,8 +180,9 @@ export function createHttpServer({ config, logger, db, scheduler, client }) {
 
       if (url.pathname === '/api/vehicle' && method === 'GET') {
         const vin = url.searchParams.get('vin');
-        if (!vin) {
-          sendJson(res, 400, { error: 'vin query parameter is required' });
+        const stock = url.searchParams.get('stock');
+        if (!vin && !stock) {
+          sendJson(res, 400, { error: 'vin or stock query parameter is required' });
           return;
         }
         const newSourceIds = (config.crawl?.sources || [])
@@ -190,9 +191,14 @@ export function createHttpServer({ config, logger, db, scheduler, client }) {
         const result = await queryVehicleHistory(db.db, {
           siteId: url.searchParams.get('site') || 'giles',
           vin,
+          stock,
           hasSiteColumn: false,
           newSourceIds,
         });
+        if (!result) {
+          sendJson(res, 404, { error: 'Vehicle not found' });
+          return;
+        }
         sendJson(res, 200, result);
         return;
       }
@@ -458,7 +464,9 @@ export function createHttpServer({ config, logger, db, scheduler, client }) {
         return;
       }
 
-      const relative = url.pathname === '/' ? 'dashboard.html' : url.pathname.replace(/^\/+/, '');
+      const isDashboardRoute =
+        url.pathname === '/' || url.pathname === '/vehicle' || url.pathname.startsWith('/vehicle/');
+      const relative = isDashboardRoute ? 'dashboard.html' : url.pathname.replace(/^\/+/, '');
       const publicRoot = path.resolve(config.paths.public);
       const filePath = path.resolve(publicRoot, relative);
       if (!filePath.startsWith(`${publicRoot}${path.sep}`) && filePath !== publicRoot) {
