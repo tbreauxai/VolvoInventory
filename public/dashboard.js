@@ -1814,7 +1814,7 @@ async function load({ quiet = false } = {}) {
   }
 
   const [changesResult, healthResult, inventoryResult, mpResult] = await Promise.allSettled([
-    api(withSite('/api/changes?limit=150')),
+    api(withSite('/api/changes?limit=150&includeDismissed=1')),
     api(withSite('/api/health')),
     api(invPath),
     api(withSite('/api/marketplace')),
