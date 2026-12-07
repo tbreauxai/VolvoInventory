@@ -30,6 +30,7 @@ const state = {
   sites: [],
   siteId: 'giles',
   view: 'manager',
+  storeTab: 'overview',
   managerStores: { giles: null, 'baton-rouge': null, bergeron: null },
   managerYear: null,
   managerModel: 'XC90',
@@ -37,8 +38,8 @@ const state = {
   inventoryDate: '',
   preOwnedFeeMode: 'inclusive',
   marketplaceByVin: new Map(),
-  priceLog: { site: 'all', from: '', to: '', q: '', offset: 0, limit: 100, total: 0, items: [] },
-  soldLog: { site: 'all', from: '', to: '', q: '', offset: 0, limit: 100, total: 0, items: [] },
+  priceLog: { from: '', to: '', q: '', offset: 0, limit: 100, total: 0, items: [] },
+  soldLog: { from: '', to: '', q: '', offset: 0, limit: 100, total: 0, items: [] },
 };
 
 const pull = { running: false, message: '', timer: null };
@@ -1476,6 +1477,8 @@ function resetView() {
 function selectSite(siteId) {
   if (!siteId || siteId === state.siteId) return;
   state.siteId = siteId;
+  state.priceLog.offset = 0;
+  state.soldLog.offset = 0;
   try {
     localStorage.setItem('watcher.site', siteId);
   } catch {
@@ -1489,6 +1492,11 @@ function selectSite(siteId) {
   renderSiteHeader();
   renderAll();
   load();
+  if (state.view === 'store') {
+    if (state.storeTab === 'price-log') void loadPriceLog();
+    else if (state.storeTab === 'sold-log') void loadSoldLog();
+    else if (state.storeTab === 'daily') void loadDailyView();
+  }
 }
 
 function selectView(view) {
@@ -1506,17 +1514,43 @@ function selectView(view) {
   renderAll();
   if (view === 'manager') {
     void loadManagerView();
-  } else if (view === 'price-log') {
-    void loadPriceLog();
-  } else if (view === 'sold-log') {
-    void loadSoldLog();
-  } else if (view === 'daily') {
-    void loadDailyView();
+  } else if (view === 'store') {
+    if (state.storeTab === 'price-log') void loadPriceLog();
+    else if (state.storeTab === 'sold-log') void loadSoldLog();
+    else if (state.storeTab === 'daily') void loadDailyView();
+  }
+}
+
+function selectStoreTab(tab) {
+  if (!tab || tab === state.storeTab) return;
+  state.storeTab = tab;
+  try {
+    localStorage.setItem('watcher.storeTab', tab);
+  } catch {
+    // private mode: selection just does not persist
+  }
+  const address = new URL(window.location.href);
+  address.searchParams.set('tab', tab);
+  window.history.replaceState({}, '', address);
+  renderStoreSubtabs();
+  renderAll();
+  if (tab === 'price-log') void loadPriceLog();
+  else if (tab === 'sold-log') void loadSoldLog();
+  else if (tab === 'daily') void loadDailyView();
+}
+
+function renderStoreSubtabs() {
+  const container = $('storeSubtabs');
+  if (!container) return;
+  for (const btn of container.querySelectorAll('.view-tab[data-store-tab]')) {
+    const active = btn.dataset.storeTab === state.storeTab;
+    btn.setAttribute('aria-selected', String(active));
+    btn.classList.toggle('active', active);
   }
 }
 
 function renderViewTabs() {
-  const container = document.querySelector('.view-tabs');
+  const container = document.querySelector('.view-tabs:not(.store-subtabs)');
   if (!container) return;
   for (const btn of container.querySelectorAll('.view-tab')) {
     const active = btn.dataset.view === state.view;
@@ -1565,6 +1599,7 @@ async function loadSites() {
 
 function renderAll() {
   renderViewTabs();
+  renderStoreSubtabs();
   renderSiteTabs();
   renderSiteHeader();
   renderSummary();
@@ -1575,20 +1610,24 @@ function renderAll() {
   renderHealth();
 
   const managerView = $('managerView');
+  const storeSubtabs = $('storeSubtabs');
   const priceLogView = $('priceLogView');
   const soldLogView = $('soldLogView');
   const dailyView = $('dailyView');
   const hero = document.querySelector('.hero');
   const searchPanel = document.querySelector('.search-panel');
   const storePanels = document.querySelectorAll('.panel:not(.manager-panel):not(.search-panel):not(.history-panel)');
+  const inStore = state.view === 'store';
+  const tab = state.storeTab || 'overview';
 
   if (managerView) managerView.hidden = state.view !== 'manager';
-  if (priceLogView) priceLogView.hidden = state.view !== 'price-log';
-  if (soldLogView) soldLogView.hidden = state.view !== 'sold-log';
-  if (dailyView) dailyView.hidden = state.view !== 'daily';
-  if (hero) hero.hidden = state.view !== 'manager' && state.view !== 'store';
-  if (searchPanel) searchPanel.hidden = state.view !== 'manager' && state.view !== 'store';
-  for (const panel of storePanels) panel.hidden = state.view !== 'store';
+  if (storeSubtabs) storeSubtabs.hidden = !inStore;
+  if (priceLogView) priceLogView.hidden = !(inStore && tab === 'price-log');
+  if (soldLogView) soldLogView.hidden = !(inStore && tab === 'sold-log');
+  if (dailyView) dailyView.hidden = !(inStore && tab === 'daily');
+  if (hero) hero.hidden = state.view !== 'manager' && !inStore;
+  if (searchPanel) searchPanel.hidden = !(state.view === 'manager' || (inStore && tab === 'overview'));
+  for (const panel of storePanels) panel.hidden = !(inStore && tab === 'overview');
 }
 
 async function load({ quiet = false } = {}) {
@@ -1717,8 +1756,13 @@ $('searchClearBtn').addEventListener('click', () => {
   $('searchInput').focus();
 });
 
-document.querySelectorAll('.view-tab').forEach((btn) => {
+document.querySelectorAll('.view-tabs:not(.store-subtabs) .view-tab').forEach((btn) => {
   btn.addEventListener('click', () => selectView(btn.dataset.view));
+});
+
+$('storeSubtabs')?.addEventListener('click', (event) => {
+  const btn = event.target.closest('.view-tab[data-store-tab]');
+  if (btn) selectStoreTab(btn.dataset.storeTab);
 });
 
 $('managerYearPills')?.addEventListener('click', (event) => {
@@ -1762,8 +1806,11 @@ function storeLabel(siteId) {
 
 async function loadPriceLog() {
   const s = state.priceLog;
+  const siteId = state.siteId || 'giles';
+  const title = $('priceLogTitle');
+  if (title) title.textContent = `${storeLabel(siteId)} — Price Log`;
   const params = new URLSearchParams({
-    site: s.site,
+    site: siteId,
     limit: String(s.limit),
     offset: String(s.offset),
   });
@@ -1866,8 +1913,11 @@ function renderPriceLog() {
 
 async function loadSoldLog() {
   const s = state.soldLog;
+  const siteId = state.siteId || 'giles';
+  const title = $('soldLogTitle');
+  if (title) title.textContent = `${storeLabel(siteId)} — Sold Log`;
   const params = new URLSearchParams({
-    site: s.site,
+    site: siteId,
     limit: String(s.limit),
     offset: String(s.offset),
   });
@@ -2118,7 +2168,10 @@ async function openVehicleDrawer(siteId, vin) {
 async function loadDailyView() {
   const input = $('dailyDateInput');
   const container = $('dailyContent');
+  const title = $('dailyTitle');
   if (!container) return;
+  const siteId = state.siteId || 'giles';
+  if (title) title.textContent = `${storeLabel(siteId)} — Daily Summary`;
   const date = input?.value || new Date().toISOString().slice(0, 10);
   if (input && !input.value) input.value = date;
   container.textContent = 'Loading daily summary…';
@@ -2126,8 +2179,8 @@ async function loadDailyView() {
     const data = await api(`/api/daily?date=${encodeURIComponent(date)}`);
     container.textContent = '';
 
-    const countsGrid = el('div', { className: 'manager-compare-grid' });
-    for (const sc of data.storeCounts || []) {
+    const sc = (data.storeCounts || []).find((row) => row.siteId === siteId);
+    if (sc) {
       const card = el('article', { className: `manager-store-card${sc.siteId === 'giles' ? ' is-home' : ''}` }, [
         el('div', { className: 'manager-store-head' }, [
           el('span', { className: 'manager-store-name', textContent: sc.label }),
@@ -2138,18 +2191,30 @@ async function loadDailyView() {
           textContent: `New ${sc.new} · Demo ${sc.loaner} · Used ${sc.preOwned} · In Transit ${sc.inTransit}`,
         }),
       ]);
-      countsGrid.append(card);
+      container.append(el('div', { className: 'manager-compare-grid' }, [card]));
     }
-    container.append(countsGrid);
 
-    const gilesChanges = data.priceChanges?.giles || [];
-    const compChanges = data.priceChanges?.competitors || [];
+    const arrivals = (data.arrivals || []).filter((e) => (e.siteId || 'giles') === siteId);
+    const sold = (data.sold || []).filter((e) => (e.siteId || 'giles') === siteId);
+    const allPriceChanges = [
+      ...(data.priceChanges?.giles || []),
+      ...(data.priceChanges?.competitors || []),
+    ].filter((e) => (e.siteId || 'giles') === siteId);
+    const stale = siteId === 'giles' ? (data.stalePreOwned || []) : [];
+
+    const summaryParts = [
+      `Arrivals: ${arrivals.length}`,
+      `Sold: ${sold.length}`,
+      `Price Changes: ${allPriceChanges.length}`,
+    ];
+    if (siteId === 'giles') summaryParts.push(`Stale Pre-Owned (6+d): ${stale.length}`);
+
     container.append(
       el('div', { className: 'manager-block' }, [
         el('h3', { textContent: `Activity on ${data.date}` }),
         el('p', {
           className: 'small',
-          textContent: `Arrivals: ${(data.arrivals || []).length} · Sold: ${(data.sold || []).length} · Giles Price Changes: ${gilesChanges.length} · Competitor Price Changes: ${compChanges.length} · Stale Pre-Owned (6+d): ${(data.stalePreOwned || []).length}`,
+          textContent: summaryParts.join(' · '),
         }),
       ]),
     );
@@ -2213,11 +2278,6 @@ $('vehicleDrawerBackdrop')?.addEventListener('click', (event) => {
   if (event.target === $('vehicleDrawerBackdrop')) closeVehicleDrawer();
 });
 
-$('priceLogSite')?.addEventListener('change', (e) => {
-  state.priceLog.site = e.target.value;
-  state.priceLog.offset = 0;
-  void loadPriceLog();
-});
 $('priceLogFrom')?.addEventListener('change', (e) => {
   state.priceLog.from = e.target.value;
   state.priceLog.offset = 0;
@@ -2242,11 +2302,6 @@ $('priceLogNext')?.addEventListener('click', () => {
   void loadPriceLog();
 });
 
-$('soldLogSite')?.addEventListener('change', (e) => {
-  state.soldLog.site = e.target.value;
-  state.soldLog.offset = 0;
-  void loadSoldLog();
-});
 $('soldLogFrom')?.addEventListener('change', (e) => {
   state.soldLog.from = e.target.value;
   state.soldLog.offset = 0;
@@ -2298,19 +2353,37 @@ async function init() {
   await loadSites();
   const params = new URL(window.location.href).searchParams;
   const requestedView = params.get('view');
+  const requestedTab = params.get('tab');
   const requestedSite = params.get('site');
-  if (['store', 'manager', 'price-log', 'sold-log', 'daily'].includes(requestedView)) {
+  const validTabs = ['overview', 'price-log', 'sold-log', 'daily'];
+  if (['price-log', 'sold-log', 'daily'].includes(requestedView)) {
+    state.view = 'store';
+    state.storeTab = requestedView;
+  } else if (['store', 'manager'].includes(requestedView)) {
     state.view = requestedView;
   } else if (requestedSite && requestedSite !== 'giles') {
     state.view = 'store';
   }
+  if (validTabs.includes(requestedTab)) {
+    state.storeTab = requestedTab;
+  } else if (!['price-log', 'sold-log', 'daily'].includes(requestedView)) {
+    try {
+      const savedTab = localStorage.getItem('watcher.storeTab');
+      if (validTabs.includes(savedTab)) state.storeTab = savedTab;
+    } catch {
+      // private mode
+    }
+  }
   renderViewTabs();
+  renderStoreSubtabs();
   renderSiteTabs();
   renderSiteHeader();
   await load();
-  if (state.view === 'price-log') void loadPriceLog();
-  if (state.view === 'sold-log') void loadSoldLog();
-  if (state.view === 'daily') void loadDailyView();
+  if (state.view === 'store') {
+    if (state.storeTab === 'price-log') void loadPriceLog();
+    else if (state.storeTab === 'sold-log') void loadSoldLog();
+    else if (state.storeTab === 'daily') void loadDailyView();
+  }
 }
 
 init();

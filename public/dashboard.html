@@ -37,9 +37,6 @@
       <nav class="view-tabs" role="tablist" aria-label="Dashboard view">
         <button type="button" class="view-tab" role="tab" aria-selected="true" data-view="manager">Manager</button>
         <button type="button" class="view-tab" role="tab" aria-selected="false" data-view="store">Store Explorer</button>
-        <button type="button" class="view-tab" role="tab" aria-selected="false" data-view="price-log">Price Log</button>
-        <button type="button" class="view-tab" role="tab" aria-selected="false" data-view="sold-log">Sold Log</button>
-        <button type="button" class="view-tab" role="tab" aria-selected="false" data-view="daily">Daily Summary</button>
       </nav>
 
       <section class="hero">
@@ -72,6 +69,13 @@
           </div>
         </dl>
       </section>
+
+      <nav class="view-tabs store-subtabs" id="storeSubtabs" role="tablist" aria-label="Dealer sections" hidden>
+        <button type="button" class="view-tab" role="tab" aria-selected="true" data-store-tab="overview">Overview</button>
+        <button type="button" class="view-tab" role="tab" aria-selected="false" data-store-tab="price-log">Price Log</button>
+        <button type="button" class="view-tab" role="tab" aria-selected="false" data-store-tab="sold-log">Sold Log</button>
+        <button type="button" class="view-tab" role="tab" aria-selected="false" data-store-tab="daily">Daily Summary</button>
+      </nav>
 
       <section class="panel search-panel" aria-labelledby="searchTitle">
         <div class="panel-head">
@@ -270,20 +274,14 @@
       <section class="panel history-panel" id="priceLogView" aria-labelledby="priceLogTitle" hidden>
         <div class="panel-head">
           <div>
-            <h2 id="priceLogTitle">All-Time Price Log</h2>
-            <p class="muted">Every recorded price change across all stores, newest first.</p>
+            <h2 id="priceLogTitle">Price Log</h2>
+            <p class="muted" id="priceLogSubtitle">Recorded price changes for this dealer, newest first.</p>
           </div>
           <div class="panel-actions">
             <a class="btn btn-ghost" id="priceLogCsvBtn" href="/api/price-log.csv">Download CSV</a>
           </div>
         </div>
         <div class="history-controls">
-          <select id="priceLogSite" aria-label="Store filter">
-            <option value="all">All stores</option>
-            <option value="giles">Giles</option>
-            <option value="baton-rouge">Baton Rouge</option>
-            <option value="bergeron">Bergeron</option>
-          </select>
           <input type="date" id="priceLogFrom" aria-label="From date" />
           <input type="date" id="priceLogTo" aria-label="To date" />
           <input type="search" id="priceLogSearch" class="search-input" placeholder="Stock #, VIN, or model…" aria-label="Search price log" />
@@ -302,20 +300,14 @@
       <section class="panel history-panel" id="soldLogView" aria-labelledby="soldLogTitle" hidden>
         <div class="panel-head">
           <div>
-            <h2 id="soldLogTitle">All-Time Sold Log</h2>
-            <p class="muted">Confirmed removals (2 consecutive clean misses) across all stores.</p>
+            <h2 id="soldLogTitle">Sold Log</h2>
+            <p class="muted" id="soldLogSubtitle">Confirmed removals (2 consecutive clean misses) for this dealer.</p>
           </div>
           <div class="panel-actions">
             <a class="btn btn-ghost" id="soldLogCsvBtn" href="/api/sold-log.csv">Download CSV</a>
           </div>
         </div>
         <div class="history-controls">
-          <select id="soldLogSite" aria-label="Store filter">
-            <option value="all">All stores</option>
-            <option value="giles">Giles</option>
-            <option value="baton-rouge">Baton Rouge</option>
-            <option value="bergeron">Bergeron</option>
-          </select>
           <input type="date" id="soldLogFrom" aria-label="From date" />
           <input type="date" id="soldLogTo" aria-label="To date" />
           <input type="search" id="soldLogSearch" class="search-input" placeholder="Stock #, VIN, or model…" aria-label="Search sold log" />
