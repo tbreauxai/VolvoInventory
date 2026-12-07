@@ -2454,7 +2454,10 @@ async function loadDailyView() {
   if (input && !input.value) input.value = date;
   container.textContent = 'Loading daily summary…';
   try {
-    const data = await api(`/api/daily?date=${encodeURIComponent(date)}`);
+    const [data, invData] = await Promise.all([
+      api(`/api/daily?date=${encodeURIComponent(date)}`),
+      api(withSite(`/api/inventory?date=${encodeURIComponent(date)}`)),
+    ]);
     container.textContent = '';
 
     const sc = (data.storeCounts || []).find((row) => row.siteId === siteId);
@@ -2496,6 +2499,52 @@ async function loadDailyView() {
         }),
       ]),
     );
+
+    const invCounts = invData?.counts || {};
+    const sourceLabel =
+      invData?.source === 'reconstructed'
+        ? 'Reconstructed from vehicle & event history'
+        : invData?.source === 'snapshots'
+          ? 'From stored daily snapshots'
+          : 'Current inventory';
+    const invHead = el('div', { className: 'panel-head' }, [
+      el('div', {}, [
+        el('h3', { textContent: `Inventory as of ${data.date}` }),
+        el('p', {
+          className: 'muted small',
+          textContent: `${numberFmt.format(invCounts.total || 0)} vehicles · ${sourceLabel}`,
+        }),
+      ]),
+      el('div', { className: 'panel-actions' }, [
+        el('a', {
+          className: 'btn btn-ghost',
+          href: withSite(`/api/inventory.csv?date=${encodeURIComponent(date)}`),
+          textContent: 'Download CSV',
+        }),
+      ]),
+    ]);
+
+    const groupsWrap = el('div', { className: 'inventory-groups' });
+    const groups = [
+      ['New', invData?.new || [], invCounts.new || 0, 'No new inventory on this date.'],
+      ['Loaner', invData?.loaner || [], invCounts.loaner || 0, 'No loaners on this date.'],
+      ['Pre-Owned', invData?.preOwned || [], invCounts.preOwned || 0, 'No pre-owned inventory on this date.'],
+    ];
+    for (const [label, rows, count, emptyText] of groups) {
+      const table = el('table', { className: 'inventory-table', ariaLabel: `${label} inventory as of ${data.date}` });
+      renderInventoryTable(table, rows, emptyText);
+      groupsWrap.append(
+        el('div', {}, [
+          el('h4', { className: 'inventory-heading' }, [
+            document.createTextNode(`${label} `),
+            el('span', { className: 'inventory-count', textContent: numberFmt.format(count) }),
+          ]),
+          el('div', { className: 'table-scroll' }, [table]),
+        ]),
+      );
+    }
+
+    container.append(el('div', { className: 'manager-block' }, [invHead, groupsWrap]));
   } catch (error) {
     container.textContent = `Could not load daily summary: ${error.message}`;
   }

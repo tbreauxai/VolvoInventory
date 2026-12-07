@@ -382,6 +382,184 @@ export async function queryVehicleHistory(
   };
 }
 
+function reversePostDayEvents(record, eventsDesc) {
+  if (!eventsDesc || !eventsDesc.length) return record;
+  const copy = { ...record };
+  for (const ev of eventsDesc) {
+    const p = parseJson(ev.payload_json, {});
+    if (ev.type === 'PRICE_CHANGED' && p.price && 'old' in p.price) {
+      copy.price = p.price.old;
+      if (p.price.old != null) copy.priceText = `$${Number(p.price.old).toLocaleString('en-US')}`;
+    } else if (ev.type === 'MSRP_CHANGED' && p.msrp && 'old' in p.msrp) {
+      copy.msrp = p.msrp.old;
+    } else if (ev.type === 'DISCOUNT_CHANGED' && p.discount && 'old' in p.discount) {
+      copy.discount = p.discount.old;
+    } else if (ev.type === 'STATUS_CHANGED' && p.status && 'old' in p.status) {
+      copy.status = p.status.old;
+    } else if (ev.type === 'MILEAGE_CHANGED' && p.mileage && 'old' in p.mileage) {
+      copy.mileage = p.mileage.old;
+    }
+  }
+  return copy;
+}
+
+async function loadInventoryRowsAsOfDate(
+  db,
+  { siteId = 'giles', day, newSourceIds = ['new'], hasSiteColumn = true } = {},
+) {
+  const startIso = `${day}T00:00:00.000Z`;
+  const endIso = `${day}T23:59:59.999Z`;
+  const nowMs = Date.parse(endIso);
+  const today = new Date().toISOString().slice(0, 10);
+
+  const snapRows = hasSiteColumn
+    ? await dbAll(
+        db,
+        `SELECT * FROM snapshots WHERE site_id = ? AND day_key = ?
+         AND id IN (SELECT MAX(id) FROM snapshots WHERE site_id = ? AND day_key = ? GROUP BY vin)`,
+        [siteId, day, siteId, day],
+      )
+    : await dbAll(
+        db,
+        `SELECT * FROM snapshots WHERE substr(captured_at, 1, 10) = ?
+         AND id IN (SELECT MAX(id) FROM snapshots WHERE substr(captured_at, 1, 10) = ? GROUP BY vin)`,
+        [day, day],
+      );
+
+  if (snapRows.length) {
+    return {
+      source: 'snapshots',
+      rows: snapRows.map((row) =>
+        inventoryRow(
+          {
+            vin: row.vin,
+            firstSeenAt: row.captured_at,
+            lastSeenAt: row.captured_at,
+            record: parseJson(row.record_json, {}),
+          },
+          { newSourceIds, nowMs },
+        ),
+      ),
+    };
+  }
+
+  if (day >= today) {
+    const vehRows = hasSiteColumn
+      ? await dbAll(db, 'SELECT * FROM vehicles WHERE site_id = ? AND removed_at IS NULL', [siteId])
+      : await dbAll(db, 'SELECT * FROM vehicles WHERE removed_at IS NULL', []);
+    return {
+      source: 'current',
+      rows: vehRows.map((row) =>
+        inventoryRow(
+          {
+            vin: row.vin,
+            firstSeenAt: row.first_seen_at,
+            lastSeenAt: row.last_seen_at,
+            record: parseJson(row.record_json, {}),
+          },
+          { newSourceIds, nowMs },
+        ),
+      ),
+    };
+  }
+
+  const vehRows = hasSiteColumn
+    ? await dbAll(
+        db,
+        `SELECT * FROM vehicles
+         WHERE site_id = ? AND first_seen_at <= ? AND (removed_at IS NULL OR removed_at > ?)`,
+        [siteId, endIso, endIso],
+      )
+    : await dbAll(
+        db,
+        `SELECT * FROM vehicles
+         WHERE first_seen_at <= ? AND (removed_at IS NULL OR removed_at > ?)`,
+        [endIso, endIso],
+      );
+
+  if (!vehRows.length) {
+    return { source: 'none', rows: [] };
+  }
+
+  const lastPollOnDay = hasSiteColumn
+    ? await dbFirst(
+        db,
+        `SELECT started_at, finished_at FROM polls
+         WHERE site_id = ? AND status = 'ok' AND finished_at >= ? AND finished_at <= ?
+         ORDER BY id DESC LIMIT 1`,
+        [siteId, startIso, endIso],
+      )
+    : await dbFirst(
+        db,
+        `SELECT started_at, finished_at FROM polls
+         WHERE status = 'ok' AND finished_at >= ? AND finished_at <= ?
+         ORDER BY id DESC LIMIT 1`,
+        [startIso, endIso],
+      );
+
+  const priorSnapRows = hasSiteColumn
+    ? await dbAll(
+        db,
+        `SELECT * FROM snapshots WHERE site_id = ? AND day_key < ?
+         AND id IN (SELECT MAX(id) FROM snapshots WHERE site_id = ? AND day_key < ? GROUP BY vin)`,
+        [siteId, day, siteId, day],
+      )
+    : await dbAll(
+        db,
+        `SELECT * FROM snapshots WHERE substr(captured_at, 1, 10) < ?
+         AND id IN (SELECT MAX(id) FROM snapshots WHERE substr(captured_at, 1, 10) < ? GROUP BY vin)`,
+        [day, day],
+      );
+  const priorSnapByVin = new Map(priorSnapRows.map((r) => [r.vin, r]));
+
+  const postEventRows = hasSiteColumn
+    ? await dbAll(
+        db,
+        `SELECT vin, type, payload_json FROM events
+         WHERE site_id = ? AND created_at > ?
+           AND type IN ('PRICE_CHANGED', 'MSRP_CHANGED', 'DISCOUNT_CHANGED', 'STATUS_CHANGED', 'MILEAGE_CHANGED')
+         ORDER BY created_at DESC, id DESC`,
+        [siteId, endIso],
+      )
+    : await dbAll(
+        db,
+        `SELECT vin, type, payload_json FROM events
+         WHERE created_at > ?
+           AND type IN ('PRICE_CHANGED', 'MSRP_CHANGED', 'DISCOUNT_CHANGED', 'STATUS_CHANGED', 'MILEAGE_CHANGED')
+         ORDER BY created_at DESC, id DESC`,
+        [endIso],
+      );
+  const postEventsByVin = new Map();
+  for (const ev of postEventRows) {
+    const list = postEventsByVin.get(ev.vin);
+    if (list) list.push(ev);
+    else postEventsByVin.set(ev.vin, [ev]);
+  }
+
+  const rows = [];
+  for (const row of vehRows) {
+    if (lastPollOnDay && row.removed_at && row.last_seen_at < lastPollOnDay.started_at) {
+      continue;
+    }
+    const priorSnap = priorSnapByVin.get(row.vin);
+    const baseRecord = priorSnap
+      ? parseJson(priorSnap.record_json, {})
+      : reversePostDayEvents(parseJson(row.record_json, {}), postEventsByVin.get(row.vin));
+    rows.push(
+      inventoryRow(
+        {
+          vin: row.vin,
+          firstSeenAt: row.first_seen_at,
+          lastSeenAt: priorSnap ? priorSnap.captured_at : row.last_seen_at,
+          record: baseRecord,
+        },
+        { newSourceIds, nowMs },
+      ),
+    );
+  }
+  return { source: 'reconstructed', rows };
+}
+
 export async function queryDailySummary(
   db,
   { date, sites = [{ id: 'giles', shortLabel: 'Giles', allowanceDeduction: 0 }], hasSiteColumn = true } = {},
@@ -418,48 +596,12 @@ export async function queryDailySummary(
 
   for (const site of sites) {
     if (!hasSiteColumn && site.id !== 'giles') continue;
-    const snapRows = hasSiteColumn
-      ? await dbAll(
-          db,
-          `SELECT * FROM snapshots WHERE site_id = ? AND day_key = ?
-           AND id IN (SELECT MAX(id) FROM snapshots WHERE site_id = ? AND day_key = ? GROUP BY vin)`,
-          [site.id, day, site.id, day],
-        )
-      : await dbAll(
-          db,
-          `SELECT * FROM snapshots WHERE substr(captured_at, 1, 10) = ?
-           AND id IN (SELECT MAX(id) FROM snapshots WHERE substr(captured_at, 1, 10) = ? GROUP BY vin)`,
-          [day, day],
-        );
-
-    let rows = snapRows.map((row) =>
-      inventoryRow(
-        {
-          vin: row.vin,
-          firstSeenAt: row.captured_at,
-          lastSeenAt: row.captured_at,
-          record: parseJson(row.record_json, {}),
-        },
-        { newSourceIds: site.newSourceIds || ['new'], nowMs: Date.parse(endIso) },
-      ),
-    );
-
-    if (!rows.length && day === new Date().toISOString().slice(0, 10)) {
-      const vehRows = hasSiteColumn
-        ? await dbAll(db, 'SELECT * FROM vehicles WHERE site_id = ? AND removed_at IS NULL', [site.id])
-        : await dbAll(db, 'SELECT * FROM vehicles WHERE removed_at IS NULL', []);
-      rows = vehRows.map((row) =>
-        inventoryRow(
-          {
-            vin: row.vin,
-            firstSeenAt: row.first_seen_at,
-            lastSeenAt: row.last_seen_at,
-            record: parseJson(row.record_json, {}),
-          },
-          { newSourceIds: site.newSourceIds || ['new'], nowMs: Date.parse(endIso) },
-        ),
-      );
-    }
+    const { rows, source } = await loadInventoryRowsAsOfDate(db, {
+      siteId: site.id,
+      day,
+      newSourceIds: site.newSourceIds || ['new'],
+      hasSiteColumn,
+    });
 
     const newRows = rows.filter((r) => r.group === 'new');
     const loanerRows = rows.filter((r) => r.group === 'loaner');
@@ -470,10 +612,11 @@ export async function queryDailySummary(
       siteId: site.id,
       label: site.shortLabel || site.id,
       total: rows.length,
-      new: newRows.length,
-      loaner: loanerRows.length,
-      preOwned: preOwnedRows.length,
+      new: newRows.filter((r) => r.status !== 'In Transit').length,
+      loaner: loanerRows.filter((r) => r.status !== 'In Transit').length,
+      preOwned: preOwnedRows.filter((r) => r.status !== 'In Transit').length,
       inTransit: inTransitCount,
+      source,
     });
 
     for (const year of [2026, 2027]) {
@@ -518,33 +661,15 @@ export async function buildInventoryAtDate(
   db,
   { siteId = 'giles', date, newSourceIds = ['new'], hasSiteColumn = true } = {},
 ) {
-  const day = String(date || '').slice(0, 10);
-  const rows = hasSiteColumn
-    ? await dbAll(
-        db,
-        `SELECT * FROM snapshots WHERE site_id = ? AND day_key <= ?
-         AND id IN (SELECT MAX(id) FROM snapshots WHERE site_id = ? AND day_key <= ? GROUP BY vin)
-         AND day_key = ?`,
-        [siteId, day, siteId, day, day],
-      )
-    : await dbAll(
-        db,
-        `SELECT * FROM snapshots WHERE substr(captured_at, 1, 10) = ?
-         AND id IN (SELECT MAX(id) FROM snapshots WHERE substr(captured_at, 1, 10) = ? GROUP BY vin)`,
-        [day, day],
-      );
-
-  const shaped = rows.map((row) =>
-    inventoryRow(
-      {
-        vin: row.vin,
-        firstSeenAt: row.captured_at,
-        lastSeenAt: row.captured_at,
-        record: parseJson(row.record_json, {}),
-      },
-      { newSourceIds, nowMs: Date.parse(`${day}T23:59:59.999Z`) },
-    ),
-  );
+  const day = /^\d{4}-\d{2}-\d{2}$/.test(String(date || ''))
+    ? String(date)
+    : new Date().toISOString().slice(0, 10);
+  const { rows: shaped, source } = await loadInventoryRowsAsOfDate(db, {
+    siteId,
+    day,
+    newSourceIds,
+    hasSiteColumn,
+  });
 
   const newVehicles = shaped.filter((r) => r.group === 'new');
   const loaners = shaped.filter((r) => r.group === 'loaner');
@@ -554,6 +679,7 @@ export async function buildInventoryAtDate(
   return {
     siteId,
     date: day,
+    source,
     generatedAt: new Date().toISOString(),
     counts: {
       total: shaped.length,
@@ -561,6 +687,7 @@ export async function buildInventoryAtDate(
       loaner: loaners.length,
       preOwned: preOwned.length,
       unknown: unknown.length,
+      inTransit: shaped.filter((r) => r.status === 'In Transit').length,
     },
     new: newVehicles,
     loaner: loaners,

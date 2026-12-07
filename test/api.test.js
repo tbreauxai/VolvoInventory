@@ -742,6 +742,15 @@ test('in-app vehicle route serves dashboard, resolves stock #, preserves status 
 
     const generalNotes = await (await fetch(`${context.base}/api/notes`)).json();
     assert.equal(generalNotes.items.length, 0);
+
+    // Past-day daily summary & as-of-date inventory on local Node server
+    const pastDaily = await (await fetch(`${context.base}/api/daily?date=2026-12-06`)).json();
+    assert.equal(pastDaily.ok, true);
+    const pastGiles = pastDaily.storeCounts.find((s) => s.siteId === 'giles');
+    assert.ok(pastGiles.total >= 1, 'past day should reconstruct non-zero totals');
+    const pastInv = await (await fetch(`${context.base}/api/inventory?date=2026-12-06`)).json();
+    assert.equal(pastInv.ok, true);
+    assert.equal(pastInv.counts.total, pastGiles.total);
   } finally {
     await stop(context);
   }

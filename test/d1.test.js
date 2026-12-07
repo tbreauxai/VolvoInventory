@@ -8,6 +8,8 @@ import { DatabaseSync } from 'node:sqlite';
 import { collectInventory } from '../src/inventory.js';
 import { WatcherDb } from '../src/db.js';
 import { combinePageTotals } from '../cloudflare/capture.js';
+import { siteConfig } from '../cloudflare/generated-config.js';
+import { runD1Sweep } from '../cloudflare/sweep.js';
 import { NEW_SOURCE_IDS, buildInventory } from '../cloudflare/lib.js';
 import { onRequest as inventoryRoute } from '../functions/api/inventory.js';
 import { onRequest as inventoryCsvRoute } from '../functions/api/inventory.csv.js';
@@ -17,6 +19,7 @@ import { onRequest as sitesRoute } from '../functions/api/sites.js';
 import { onRequest as seenRoute } from '../functions/api/seen.js';
 import { onRequest as sweepRoute } from '../functions/api/sweep.js';
 import { onRequest as captureRoute } from '../functions/api/capture.js';
+import { onRequest as dailyRoute } from '../functions/api/daily.js';
 
 const NOW = '2026-11-03T12:00:00.000Z';
 
@@ -1272,6 +1275,132 @@ test('capture deduplicates repeated page URLs and records dedupe diagnostics', a
     const notes = JSON.parse(poll.notes_json);
     assert.equal(notes.capture.dedupe.duplicatePages, 1);
     assert.equal(notes.capture.dedupe.uniqueVins, 1);
+  } finally {
+    fixture.cleanup();
+  }
+});
+
+test('sweep stores daily snapshots and past-day daily/inventory reconstructs totals when snapshots are absent', async () => {
+  const fixture = createFixture();
+  try {
+    fixture.sqlite.exec("DELETE FROM snapshots WHERE site_id = 'giles'; DELETE FROM events WHERE site_id = 'giles'; DELETE FROM vehicles WHERE site_id = 'giles'; DELETE FROM polls WHERE site_id = 'giles';");
+    // Seed Dec 5 -> Dec 6 -> Dec 7 without snapshots (like pre-fix giles sweeps)
+    fixture.sqlite
+      .prepare("INSERT INTO polls (site_id, id, trigger, started_at, finished_at, status, vehicles_seen) VALUES ('giles', 54, 'manual', '2026-12-06T21:59:19.000Z', '2026-12-06T21:59:29.000Z', 'ok', 4)")
+      .run();
+    fixture.sqlite
+      .prepare("INSERT INTO polls (site_id, id, trigger, started_at, finished_at, status, vehicles_seen) VALUES ('giles', 57, 'manual', '2026-12-07T15:23:40.000Z', '2026-12-07T15:23:50.000Z', 'ok', 3)")
+      .run();
+
+    const insertVeh = fixture.sqlite.prepare(
+      'INSERT INTO vehicles (site_id, vin, first_seen_at, last_seen_at, last_poll_id, missing_polls, removed_at, record_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+    );
+    insertVeh.run(
+      'giles',
+      'YV4NEW00000000001',
+      '2026-12-03T20:00:00.000Z',
+      '2026-12-07T15:23:50.000Z',
+      57,
+      0,
+      null,
+      JSON.stringify({ vin: 'YV4NEW00000000001', title: '2026 Volvo XC90 B6', year: 2026, model: 'XC90', condition: 'New', stock: 'V100', status: 'On The Lot', price: 64000, msrp: 68000, sources: ['all', 'new'] }),
+    );
+    insertVeh.run(
+      'giles',
+      'YV4TRN00000000002',
+      '2026-12-03T20:00:00.000Z',
+      '2026-12-07T15:23:50.000Z',
+      57,
+      0,
+      null,
+      JSON.stringify({ vin: 'YV4TRN00000000002', title: '2026 Volvo XC60 B5', year: 2026, model: 'XC60', condition: 'New', stock: '', status: 'In Transit', price: 52000, msrp: 54000, sources: ['all', 'new'] }),
+    );
+    insertVeh.run(
+      'giles',
+      'YV4DEM00000000003',
+      '2026-12-03T20:00:00.000Z',
+      '2026-12-07T15:23:50.000Z',
+      57,
+      0,
+      null,
+      JSON.stringify({ vin: 'YV4DEM00000000003', title: '2026 Volvo XC40 B5', year: 2026, model: 'XC40', condition: 'Loaner', stock: 'L100', status: 'On The Lot', price: 43000, msrp: 48000, sources: ['all'] }),
+    );
+    insertVeh.run(
+      'giles',
+      'YV4USD00000000004',
+      '2026-12-03T20:00:00.000Z',
+      '2026-12-06T21:59:29.000Z',
+      54,
+      0,
+      '2026-12-07T15:23:50.000Z',
+      JSON.stringify({ vin: 'YV4USD00000000004', title: '2025 Volvo XC60 Core', year: 2025, model: 'XC60', condition: 'Used', stock: 'U100', status: 'On The Lot', price: 35000, sources: ['all'] }),
+    );
+    // Vehicle already missing on Dec 6 poll (last seen Dec 5, removed Dec 7) should not inflate Dec 6
+    insertVeh.run(
+      'giles',
+      'YV4OLD00000000005',
+      '2026-12-03T20:00:00.000Z',
+      '2026-12-05T19:35:13.000Z',
+      51,
+      2,
+      '2026-12-07T15:23:50.000Z',
+      JSON.stringify({ vin: 'YV4OLD00000000005', title: '2024 Volvo S60', year: 2024, model: 'S60', condition: 'Used', stock: 'U099', status: 'On The Lot', price: 29000, sources: ['all'] }),
+    );
+    // Price change on Dec 6 + price change on Dec 7
+    fixture.sqlite
+      .prepare("INSERT INTO events (site_id, id, poll_id, vin, type, created_at, priority, message, payload_json) VALUES ('giles', 1, 54, 'YV4NEW00000000001', 'PRICE_CHANGED', '2026-12-06T21:59:29.000Z', 1, 'Price drop', ?)")
+      .run(JSON.stringify({ price: { old: 66000, new: 65000 } }));
+    fixture.sqlite
+      .prepare("INSERT INTO events (site_id, id, poll_id, vin, type, created_at, priority, message, payload_json) VALUES ('giles', 2, 57, 'YV4NEW00000000001', 'PRICE_CHANGED', '2026-12-07T15:23:50.000Z', 1, 'Price drop', ?)")
+      .run(JSON.stringify({ price: { old: 65000, new: 64000 } }));
+
+    const dec6Daily = await (
+      await dailyRoute({ request: new Request('https://dash.test/api/daily?date=2026-12-06'), env: fixture.env })
+    ).json();
+    const gilesDec6 = dec6Daily.storeCounts.find((s) => s.siteId === 'giles');
+    assert.equal(gilesDec6.total, 4);
+    assert.equal(gilesDec6.new, 1);
+    assert.equal(gilesDec6.loaner, 1);
+    assert.equal(gilesDec6.preOwned, 1);
+    assert.equal(gilesDec6.inTransit, 1);
+    assert.equal(dec6Daily.priceChanges.giles.length, 1);
+
+    const dec6Inv = await (
+      await inventoryRoute({ request: new Request('https://dash.test/api/inventory?site=giles&date=2026-12-06'), env: fixture.env })
+    ).json();
+    assert.equal(dec6Inv.counts.total, 4);
+    assert.equal(dec6Inv.source, 'reconstructed');
+    const dec6New = dec6Inv.new.find((v) => v.vin === 'YV4NEW00000000001');
+    assert.equal(dec6New.price, 65000, 'post-Dec 6 price change should be reversed');
+
+    // Now test that runD1Sweep writes per-day snapshots for the sweep day
+    fixture.sqlite.exec("DELETE FROM vehicles WHERE site_id = 'giles'; DELETE FROM polls WHERE site_id = 'giles';");
+    fixture.sqlite
+      .prepare("INSERT INTO polls (site_id, id, trigger, started_at, status) VALUES ('giles', 99, 'manual', '2026-12-07T18:00:00.000Z', 'running')")
+      .run();
+    const sweepHtml = ddcPage(
+      [ddcVehicle({ vin: 'YV4NEW00000000001', msrp: 68000, price: 64000, stock: 'V100' })],
+      { totalCount: 1 },
+    );
+    const customConfig = structuredClone(siteConfig);
+    customConfig.crawl.sources = [
+      { id: 'all', startUrl: 'https://www.gilesvolvocars.com/all-inventory/index.htm', maxPages: 1 },
+    ];
+    customConfig.crawl.minDelayMs = 0;
+    customConfig.crawl.jitterMs = 0;
+    customConfig.crawl.respectRobotsTxt = false;
+    const sweepRes = await runD1Sweep({
+      db: fixture.env.DB,
+      pollId: 99,
+      siteId: 'giles',
+      configOverride: customConfig,
+      fetchImpl: async () => new Response(sweepHtml, { status: 200, headers: { 'Content-Type': 'text/html' } }),
+    });
+    assert.equal(sweepRes.ok, true, JSON.stringify(sweepRes));
+    const snapRow = fixture.sqlite
+      .prepare("SELECT COUNT(*) AS cnt FROM snapshots WHERE site_id = 'giles'")
+      .get();
+    assert.equal(snapRow.cnt, 1, 'sweep should write per-day snapshots');
   } finally {
     fixture.cleanup();
   }
