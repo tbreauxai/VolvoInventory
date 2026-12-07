@@ -1458,7 +1458,7 @@ function renderSiteHeader() {
     eyebrow.textContent =
       site && site.role === 'competitor'
         ? `Competitor · ${site.method === 'capture' ? 'browser capture' : site.method}`
-        : 'Dealer.com inventory · full sweep every 20 minutes';
+        : 'Dealer.com inventory';
   }
 }
 
