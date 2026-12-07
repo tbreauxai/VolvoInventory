@@ -284,12 +284,12 @@ async function commandList(config, logger, flags) {
 
   console.log(`Current inventory — ${inventory.counts.total} vehicle(s)`);
   section('New', inventory.new);
-  section('Loaner (likely)', inventory.loaner);
+  section('Loaner', inventory.loaner);
   section('Pre-owned', inventory.preOwned);
   if (inventory.unknown.length) section('Unknown condition', inventory.unknown);
   console.log('');
   console.log(
-    `${inventory.counts.new} new, ${inventory.counts.loaner} likely loaner${
+    `${inventory.counts.new} new, ${inventory.counts.loaner} loaner${
       inventory.counts.loaner === 1 ? '' : 's'
     }, ${inventory.counts.preOwned} pre-owned${
       inventory.counts.unknown ? `, ${inventory.counts.unknown} unknown condition` : ''

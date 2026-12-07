@@ -734,7 +734,7 @@ function renderInventory() {
   $('inventoryPreCount').textContent = numberFmt.format(counts.preOwned || 0);
 
   renderInventoryTable($('inventoryNewTable'), inventory.new || [], 'No new inventory stored.');
-  renderInventoryTable($('inventoryLoanerTable'), inventory.loaner || [], 'No likely loaners stored.');
+  renderInventoryTable($('inventoryLoanerTable'), inventory.loaner || [], 'No loaners stored.');
   renderInventoryTable($('inventoryPreTable'), inventory.preOwned || [], 'No pre-owned inventory stored.');
   $('inventoryNote').textContent = counts.unknown
     ? `${counts.unknown} vehicle(s) had no published condition, so they are not in either table. Use the JSON or CSV export for those.`
