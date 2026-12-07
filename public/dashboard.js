@@ -1839,7 +1839,7 @@ async function load({ quiet = false } = {}) {
   }
 
   const [changesResult, healthResult, inventoryResult, mpResult] = await Promise.allSettled([
-    api(withSite('/api/changes?limit=150&includeDismissed=1')),
+    api(withSite('/api/changes?limit=150')),
     api(withSite('/api/health')),
     api(invPath),
     api(withSite('/api/marketplace')),
@@ -1924,6 +1924,7 @@ async function clearAllEvents() {
       body: JSON.stringify({ dismissAll: true }),
     });
     state.items = [];
+    state.feedHasMore = false;
     state.unseen = result.unseenCount ?? 0;
     renderFilters();
     renderFeed();
@@ -1979,7 +1980,7 @@ async function loadMoreFeed() {
   const oldestId = state.items.reduce((min, item) => Math.min(min, item.id), Infinity);
   if (!Number.isFinite(oldestId)) return;
   try {
-    const result = await api(withSite(`/api/changes?beforeId=${oldestId}&limit=150&includeDismissed=1`));
+    const result = await api(withSite(`/api/changes?beforeId=${oldestId}&limit=150`));
     const older = result.items || [];
     const seenIds = new Set(state.items.map((item) => item.id));
     for (const item of older) {
