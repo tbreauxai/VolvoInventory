@@ -3,3 +3,12 @@
 
 /*.html
   Cache-Control: no-store
+
+/dashboard.js
+  Cache-Control: no-store
+
+/dashboard.css
+  Cache-Control: no-store
+
+/sw.js
+  Cache-Control: no-store

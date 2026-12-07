@@ -1427,3 +1427,75 @@ test('sweep stores daily snapshots and past-day daily/inventory reconstructs tot
     fixture.cleanup();
   }
 });
+
+test('bergeron capture deduplicates 182-row simulated capture by stock # to 103 unique and logs >20% count jump warning', async () => {
+  const fixture = createFixture();
+  const originalWarn = console.warn;
+  const warned = [];
+  console.warn = (...args) => warned.push(args.join(' '));
+  try {
+    const makeVin = (n) => `YV4BG${String(n).padStart(12, '0')}`;
+    const makeStock = (n) => `BG${String(n).padStart(4, '0')}`;
+    const trueVehicles = Array.from({ length: 103 }, (_, i) =>
+      ddcVehicle({ vin: makeVin(i + 1), stock: makeStock(i + 1), price: 55000 + i, msrp: 60000 + i }),
+    );
+    // Simulate 79 duplicate rows (same stock # with a different VIN or repeated across pagination)
+    const dupVehicles = Array.from({ length: 79 }, (_, i) =>
+      ddcVehicle({ vin: makeVin(1000 + i + 1), stock: makeStock(i + 1), price: 55000 + i, msrp: 60000 + i }),
+    );
+    const page1 = ddcPage(trueVehicles, { totalCount: 103, pageSize: 103 });
+    const page2 = ddcPage(dupVehicles, { totalCount: 103, pageSize: 79 });
+
+    const res1 = await captureRoute({
+      request: new Request('https://dash.test/api/capture?site=bergeron', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          pages: [
+            { url: 'https://www.bergeronvolvocars.com/new-inventory/index.htm', html: page1 },
+            { url: 'https://www.bergeronvolvocars.com/new-inventory/index.htm?start=103', html: page2 },
+          ],
+        }),
+      }),
+      env: fixture.env,
+    });
+    assert.equal(res1.status, 200);
+    const body1 = await res1.json();
+    assert.equal(body1.total, 103);
+    assert.equal(body1.dedupe.rawParsedCount, 182);
+    assert.equal(body1.dedupe.duplicateStocks, 79);
+    assert.ok(warned.some((w) => w.includes('deduplicated 182 parsed rows to 103')));
+
+    const stored = fixture.sqlite
+      .prepare("SELECT record_json FROM vehicles WHERE site_id = 'bergeron' AND removed_at IS NULL")
+      .all();
+    assert.equal(stored.length, 103);
+    const stocks = stored.map((r) => JSON.parse(r.record_json).stock);
+    assert.equal(new Set(stocks).size, 103, 'must never have more than one row per stock #');
+
+    // Now simulate a >20% jump (103 -> 130) on the next sweep and verify warning is logged
+    warned.length = 0;
+    const jumpedVehicles = Array.from({ length: 130 }, (_, i) =>
+      ddcVehicle({ vin: makeVin(2000 + i + 1), stock: makeStock(2000 + i + 1), price: 56000 + i, msrp: 61000 + i }),
+    );
+    const jumpedPage = ddcPage(jumpedVehicles, { totalCount: 130, pageSize: 130 });
+    const res2 = await captureRoute({
+      request: new Request('https://dash.test/api/capture?site=bergeron', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          pages: [{ url: 'https://www.bergeronvolvocars.com/new-inventory/index.htm', html: jumpedPage }],
+        }),
+      }),
+      env: fixture.env,
+    });
+    assert.equal(res2.status, 200);
+    const body2 = await res2.json();
+    assert.equal(body2.total, 130);
+    assert.ok(warned.some((w) => w.includes('count jumped') && w.includes('103 -> 130')));
+    assert.ok(body2.warnings.some((w) => w.kind === 'CountJump'));
+  } finally {
+    console.warn = originalWarn;
+    fixture.cleanup();
+  }
+});

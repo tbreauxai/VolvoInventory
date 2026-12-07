@@ -71,3 +71,26 @@ test('options page exposes server URL and every event type', () => {
   assert.match(js, /permissions\.request/);
   assert.match(js, /saveSettings/);
 });
+
+test('popup external link click never marks seen; only explicit Seen / Mark all seen actions do', () => {
+  const popup = fs.readFileSync(path.join(root, 'popup.js'), 'utf8');
+  const linkMatch = popup.match(/link\.addEventListener\('click'[\s\S]*?\}\);/);
+  assert.ok(linkMatch, 'external link click handler must exist');
+  assert.doesNotMatch(linkMatch[0], /markSeen/, 'opening external link must not call markSeen');
+  assert.match(popup, /className:\s*'seen-btn'/);
+  assert.match(popup, /markOneSeen\(item\.id\)/);
+  assert.match(popup, /markAllBtn.*addEventListener\('click',\s*markAll\)/s);
+});
+
+test('dashboard prevents stale prerender and bfcache/HTTP cache on first load', () => {
+  const dashboardJs = fs.readFileSync(path.resolve('public/dashboard.js'), 'utf8');
+  const swJs = fs.readFileSync(path.resolve('public/sw.js'), 'utf8');
+  const headers = fs.readFileSync(path.resolve('public/_headers'), 'utf8');
+  assert.match(dashboardJs, /cache:\s*'no-store'/);
+  assert.match(dashboardJs, /document\.prerendering/);
+  assert.match(dashboardJs, /prerenderingchange/);
+  assert.match(dashboardJs, /pageshow/);
+  assert.match(swJs, /cache:\s*'no-store'/);
+  assert.doesNotMatch(swJs, /'\/dashboard\.html'/);
+  assert.match(headers, /\/dashboard\.js[\s\S]*Cache-Control:\s*no-store/);
+});

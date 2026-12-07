@@ -105,6 +105,8 @@ export async function ingestCapture({
   const errors = [];
   const seenPageUrls = new Set();
   let duplicatePages = 0;
+  let duplicateVins = 0;
+  let duplicateStocks = 0;
   let rawParsedCount = 0;
   // Dealer.com publishes a real store total (`WIS.pageInfo.totalCount`). A schema.org ItemList
   // only counts what that render happened to include: Baton Rouge serves 7 rows but advertises
@@ -114,7 +116,20 @@ export async function ingestCapture({
   let invalidVin = 0;
 
   for (const page of pages || []) {
-    const pageUrl = page.url || siteConfig.site.baseUrl;
+    const rawPageUrl = String(page.url || siteConfig.site.baseUrl).replace(/&amp;/gi, '&');
+    let pageUrl = rawPageUrl;
+    try {
+      const u = new URL(rawPageUrl);
+      const sorted = [...u.searchParams.entries()].sort((a, b) =>
+        a[0].localeCompare(b[0]) || a[1].localeCompare(b[1]),
+      );
+      u.search = '';
+      for (const [k, v] of sorted) u.searchParams.append(k, v);
+      u.hash = '';
+      pageUrl = u.toString();
+    } catch {
+      pageUrl = rawPageUrl;
+    }
     if (seenPageUrls.has(pageUrl)) {
       duplicatePages += 1;
       continue;
@@ -152,7 +167,11 @@ export async function ingestCapture({
       continue;
     }
     rawParsedCount += parsed.vehicles.length;
-    for (const vehicle of parsed.vehicles) mergeRecord(current, vehicle, 'capture');
+    for (const vehicle of parsed.vehicles) {
+      const merged = mergeRecord(current, vehicle, 'capture');
+      if (merged?.deduplicatedBy === 'vin') duplicateVins += 1;
+      else if (merged?.deduplicatedBy === 'stock') duplicateStocks += 1;
+    }
   }
 
   const totals = combinePageTotals(pageReports);
@@ -173,16 +192,40 @@ export async function ingestCapture({
       : namedTotal != null && namedTotal >= (totals.storeWide ?? 0)
         ? 'requested'
         : 'page-declared';
+  const previous = await loadPreviousVehicles(db, siteId);
+  const previousCount = previous.length;
   const dedupe = {
     rawParsedCount,
     uniqueVins: current.size,
-    duplicateVins: Math.max(0, rawParsedCount - current.size),
+    duplicateVins,
+    duplicateStocks,
     duplicatePages,
   };
-  const anomaly =
-    totalCount != null && current.size > totalCount * 1.25
-      ? { reason: 'count-spike', current: current.size, declaredTotal: totalCount }
-      : null;
+  const warnings = [];
+  if (rawParsedCount > current.size) {
+    const msg = `[capture] ${siteId} deduplicated ${rawParsedCount} parsed rows to ${current.size} unique vehicles (duplicateVins=${duplicateVins}, duplicateStocks=${duplicateStocks})`;
+    console.warn(msg);
+    warnings.push({ kind: 'Deduplicated', message: msg, ...dedupe });
+  }
+  let anomaly = null;
+  if (previousCount > 0 && current.size > previousCount * 1.2) {
+    const jumpPct = Math.round(((current.size - previousCount) / previousCount) * 1000) / 10;
+    const msg = `[capture] ${siteId} count jumped ${jumpPct}% vs previous sweep (${previousCount} -> ${current.size})`;
+    console.warn(msg);
+    warnings.push({ kind: 'CountJump', message: msg, previousCount, currentCount: current.size, jumpPct });
+    anomaly = {
+      reason: 'count-jump',
+      current: current.size,
+      previousCount,
+      jumpPct,
+      declaredTotal: totalCount,
+    };
+  } else if (totalCount != null && current.size > totalCount * 1.25) {
+    const msg = `[capture] ${siteId} count spike vs declared total (${current.size} vs ${totalCount})`;
+    console.warn(msg);
+    warnings.push({ kind: 'CountSpike', message: msg, currentCount: current.size, declaredTotal: totalCount });
+    anomaly = { reason: 'count-spike', current: current.size, declaredTotal: totalCount };
+  }
   const notes = {
     capture: {
       pages: pageReports,
@@ -191,6 +234,7 @@ export async function ingestCapture({
       totalSource,
       pageSize,
       dedupe,
+      ...(warnings.length ? { warnings } : {}),
       ...(anomaly ? { anomaly } : {}),
     },
   };
@@ -256,7 +300,6 @@ export async function ingestCapture({
   // actually declares (or one the capture names explicitly). Anything less stays a
   // sighting-only update, so a partial page cannot fake a sold car.
   const complete = storeWide != null && threshold != null && current.size >= threshold;
-  const previous = await loadPreviousVehicles(db, siteId);
   const baseline = previous.length === 0 && Boolean(config.changes.baselineOnFirstPoll);
   const diff = computeChanges({
     current,
@@ -423,6 +466,8 @@ export async function ingestCapture({
     baseline,
     pages: pageReports.length,
     diff: diff.stats,
+    dedupe,
+    warnings,
     errors,
   };
 }

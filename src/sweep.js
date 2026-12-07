@@ -96,20 +96,50 @@ export async function* walkSourcePages({ config, client, source, purpose, extrac
   };
 }
 
+const stockIndexByMap = new WeakMap();
+
+export function normalizeStockKey(stock) {
+  if (stock === null || stock === undefined) return '';
+  return String(stock).trim().toUpperCase();
+}
+
 export function mergeRecord(map, record, sourceId) {
-  const existing = map.get(record.vin);
+  let stockIndex = stockIndexByMap.get(map);
+  if (!stockIndex) {
+    stockIndex = new Map();
+    for (const [vin, existingItem] of map.entries()) {
+      const k = normalizeStockKey(existingItem?.stock);
+      if (k && !stockIndex.has(k)) stockIndex.set(k, vin);
+    }
+    stockIndexByMap.set(map, stockIndex);
+  }
+
+  const stockKey = normalizeStockKey(record.stock);
+  let existing = map.get(record.vin);
+  if (!existing && stockKey) {
+    const existingVin = stockIndex.get(stockKey);
+    if (existingVin) existing = map.get(existingVin);
+  }
+
   if (!existing) {
     const merged = { ...record, sources: [sourceId] };
     if (!merged.condition && sourceId === 'new') merged.condition = 'New';
     map.set(record.vin, merged);
-    return;
+    if (stockKey && !stockIndex.has(stockKey)) stockIndex.set(stockKey, record.vin);
+    return { deduplicatedBy: null };
   }
+  const deduplicatedBy = existing.vin === record.vin ? 'vin' : 'stock';
   if (!existing.sources.includes(sourceId)) existing.sources.push(sourceId);
   for (const [field, value] of Object.entries(record)) {
     if (existing[field] === null || existing[field] === undefined || existing[field] === '') {
       if (value !== null && value !== undefined && value !== '') existing[field] = value;
     }
   }
+  const mergedStockKey = normalizeStockKey(existing.stock);
+  if (mergedStockKey && !stockIndex.has(mergedStockKey)) {
+    stockIndex.set(mergedStockKey, existing.vin);
+  }
+  return { deduplicatedBy };
 }
 
 export function dominantLayer(pageReports) {
@@ -511,6 +541,18 @@ export class InventorySweeper {
       }
 
       const previous = this.db.getAllVehicles();
+      if (previousCount > 0 && total > previousCount * 1.2) {
+        const jumpPct = Math.round(((total - previousCount) / previousCount) * 1000) / 10;
+        const jumpWarning = {
+          kind: 'CountJump',
+          previousCount,
+          currentCount: total,
+          jumpPct,
+          message: `Vehicle count jumped ${jumpPct}% (${previousCount} -> ${total})`,
+        };
+        warnings.push(jumpWarning);
+        this.logger.warn(jumpWarning.message, jumpWarning);
+      }
       const baseline =
         recoveryApplied ||
         (previous.length === 0 && Boolean(this.config.changes.baselineOnFirstPoll));

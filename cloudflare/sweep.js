@@ -437,6 +437,18 @@ export async function runD1Sweep({
     }
 
     const previous = await loadPreviousVehicles(db, siteId);
+    if (previousCount > 0 && total > previousCount * 1.2) {
+      const jumpPct = Math.round(((total - previousCount) / previousCount) * 1000) / 10;
+      const msg = `[sweep] ${siteId} vehicle count jumped ${jumpPct}% (${previousCount} -> ${total})`;
+      console.warn(msg);
+      warnings.push({
+        kind: 'CountJump',
+        previousCount,
+        currentCount: total,
+        jumpPct,
+        message: msg,
+      });
+    }
     const baseline = previous.length === 0 && Boolean(config.changes.baselineOnFirstPoll);
     const diff = computeChanges({
       current,

@@ -28,6 +28,18 @@ function renderItem(item) {
   if (!item.seen) top.append(el('span', { className: 'unseen-dot', title: 'Unseen' }));
   top.append(el('span', { className: 'item-time', textContent: relativeTime(item.createdAt) }));
 
+  if (!item.seen) {
+    const seenBtn = el('button', {
+      type: 'button',
+      className: 'seen-btn',
+      title: 'Mark as seen',
+      'aria-label': 'Mark this change as seen',
+      textContent: 'Seen',
+    });
+    seenBtn.addEventListener('click', () => markOneSeen(item.id));
+    top.append(seenBtn);
+  }
+
   const dismiss = el('button', {
     type: 'button',
     className: 'dismiss',
@@ -49,7 +61,6 @@ function renderItem(item) {
   link.addEventListener('click', (event) => {
     event.preventDefault();
     if (item.url) chrome.tabs.create({ url: item.url });
-    markSeen({ serverUrl: state.settings.serverUrl, ids: [item.id] }).catch(() => {});
   });
 
   const meta = el('div', { className: 'item-meta' });
@@ -123,6 +134,21 @@ async function load() {
     if (state.settings) $('serverLabel').textContent = new URL(state.settings.serverUrl).host;
   } finally {
     state.loading = false;
+  }
+}
+
+async function markOneSeen(id) {
+  try {
+    const result = await markSeen({ serverUrl: state.settings.serverUrl, ids: [id] });
+    const target = state.items.find((item) => item.id === id);
+    if (target) target.seen = true;
+    state.unseen =
+      typeof result?.unseenCount === 'number'
+        ? result.unseenCount
+        : Math.max(0, state.unseen - 1);
+    render();
+  } catch (error) {
+    setStatus('bad', error.message);
   }
 }
 

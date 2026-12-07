@@ -4,6 +4,22 @@ const JITTER_SLEEP = (minMs = 2000, spreadMs = 1400) =>
 const AKAMAI_BLOCK_MSG =
   'Baton Rouge blocked by Akamai (Access Denied). Clear cookies for volvocarsbatonrouge.com (or open it in a normal tab / switch network) and retry.';
 
+function canonicalizePageUrl(rawUrl) {
+  try {
+    const u = new URL(rawUrl);
+    const params = new URLSearchParams(u.searchParams);
+    const sorted = [...params.entries()].sort((a, b) =>
+      a[0].localeCompare(b[0]) || a[1].localeCompare(b[1]),
+    );
+    u.search = '';
+    for (const [k, v] of sorted) u.searchParams.append(k, v);
+    u.hash = '';
+    return u.toString();
+  } catch {
+    return rawUrl;
+  }
+}
+
 function extractNextUrls(html, pageUrl) {
   const base = new URL(pageUrl);
   const currentStart = Number(base.searchParams.get('start') || 0);
@@ -20,17 +36,25 @@ function extractNextUrls(html, pageUrl) {
 
   const out = [];
   const seen = new Set();
+  const seenStarts = new Set();
   for (const raw of candidates) {
+    const decoded = String(raw).replace(/&amp;/gi, '&').trim();
     let resolved;
     try {
-      resolved = new URL(raw, pageUrl).toString();
+      resolved = canonicalizePageUrl(new URL(decoded, pageUrl).toString());
     } catch {
       continue;
     }
     const u = new URL(resolved);
     if (u.hostname !== base.hostname || u.pathname !== base.pathname) continue;
     const s = u.searchParams.get('start');
-    if (s != null && Number(s) <= currentStart) continue;
+    if (s != null) {
+      const startNum = Number(s);
+      if (Number.isFinite(startNum) && (startNum <= currentStart || seenStarts.has(startNum))) {
+        continue;
+      }
+      if (Number.isFinite(startNum)) seenStarts.add(startNum);
+    }
     if (!seen.has(resolved)) {
       seen.add(resolved);
       out.push(resolved);
@@ -41,8 +65,10 @@ function extractNextUrls(html, pageUrl) {
 
 export async function captureBergeron(apiBase, onProgress = () => {}) {
   const startUrl = 'https://www.bergeronvolvocars.com/new-inventory/index.htm';
-  const queue = [startUrl];
+  const queue = [canonicalizePageUrl(startUrl)];
   const visited = new Set();
+  const queued = new Set(queue);
+  const seenStarts = new Set([0]);
   const pages = [];
   const maxPages = 12;
 
@@ -57,10 +83,21 @@ export async function captureBergeron(apiBase, onProgress = () => {}) {
       throw new Error(`Bergeron HTTP ${res.status} on ${url}`);
     }
     const html = await res.text();
-    pages.push({ url: res.url || url, html });
+    const finalUrl = canonicalizePageUrl(res.url || url);
+    visited.add(finalUrl);
+    pages.push({ url: finalUrl, html });
 
-    for (const next of extractNextUrls(html, res.url || url)) {
-      if (!visited.has(next)) queue.push(next);
+    for (const next of extractNextUrls(html, finalUrl)) {
+      const nextStart = new URL(next).searchParams.get('start');
+      if (nextStart != null) {
+        const num = Number(nextStart);
+        if (Number.isFinite(num) && seenStarts.has(num)) continue;
+        if (Number.isFinite(num)) seenStarts.add(num);
+      }
+      if (!visited.has(next) && !queued.has(next)) {
+        queued.add(next);
+        queue.push(next);
+      }
     }
     if (queue.length) await SLEEP(450);
   }

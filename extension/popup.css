@@ -78,6 +78,18 @@ code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0
 .item-title:hover { color: var(--blue); text-decoration: underline; }
 .item-msg { margin: 0; font-size: 11.5px; color: #44566b; }
 .item-meta { display: flex; gap: 8px; align-items: center; margin-top: 5px; font-size: 10.5px; color: var(--muted); }
+.seen-btn {
+  margin-left: auto;
+  border: 1px solid var(--line);
+  background: #fff;
+  color: var(--ink);
+  border-radius: 6px;
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 1px 6px;
+}
+.seen-btn:hover { background: #eef4ff; border-color: #cfe0f6; color: var(--blue); }
+.seen-btn + .dismiss { margin-left: 0; }
 .dismiss { margin-left: auto; border: 0; background: transparent; color: #8a97a7; font-size: 15px; line-height: 1; padding: 0 2px; }
 .dismiss:hover { color: var(--red); }
 .unseen-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--blue); }

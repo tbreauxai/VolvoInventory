@@ -122,6 +122,7 @@ function fullTime(iso) {
 
 async function api(path, options = {}) {
   const response = await fetch(path, {
+    cache: 'no-store',
     headers: { 'Content-Type': 'application/json' },
     ...options,
   });
@@ -720,7 +721,14 @@ function renderInventory() {
   const inventory = state.inventory;
   const subtitle = $('inventorySubtitle');
   if (!inventory) {
-    subtitle.textContent = 'Inventory unavailable — the API did not respond.';
+    subtitle.textContent = state.loading
+      ? 'Loading latest sweep…'
+      : 'Inventory unavailable — the API did not respond.';
+    if (state.loading) {
+      renderInventoryTable($('inventoryNewTable'), [], 'Loading latest sweep…');
+      renderInventoryTable($('inventoryLoanerTable'), [], 'Loading latest sweep…');
+      renderInventoryTable($('inventoryPreTable'), [], 'Loading latest sweep…');
+    }
     renderSearch();
     return;
   }
@@ -2784,5 +2792,28 @@ async function init() {
   }
 }
 
-init();
-setInterval(() => load({ quiet: true }), 20_000);
+let initialized = false;
+function startApp() {
+  if (initialized) return;
+  initialized = true;
+  void init();
+}
+
+if (document.prerendering) {
+  document.addEventListener('prerenderingchange', startApp, { once: true });
+} else {
+  startApp();
+}
+
+window.addEventListener('pageshow', (event) => {
+  if (!event.persisted) return;
+  state.inventory = null;
+  state.items = [];
+  state.managerStores = { giles: null, 'baton-rouge': null, bergeron: null };
+  renderAll();
+  void load();
+});
+
+setInterval(() => {
+  if (!document.prerendering) void load({ quiet: true });
+}, 20_000);
