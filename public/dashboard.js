@@ -2248,18 +2248,35 @@ function renderVehicleDetailBody(body, data, siteId, vin) {
   body.append(timelineSec);
 
   // Per-VIN Notes
+  const noteKey = v?.vin || data.vin || vin || (v?.stock ? `STOCK:${v.stock}` : null);
   const notesSec = el('div', { className: 'drawer-section' }, [el('h3', { textContent: 'Vehicle Notes' })]);
   const noteRow = el('div', { className: 'history-controls' });
-  const noteInput = el('input', { type: 'text', className: 'search-input', placeholder: 'Add note for this VIN…' });
-  const noteBtn = el('button', { type: 'button', className: 'btn btn-primary btn-mini', textContent: 'Save' });
+  const noteInput = el('input', {
+    type: 'text',
+    className: 'search-input',
+    placeholder: 'Add note for this vehicle…',
+    'aria-label': 'Add note for this vehicle',
+  });
+  const noteBtn = el('button', { type: 'button', className: 'btn btn-primary btn-mini', textContent: 'Add note' });
+  const noteErr = el('p', { className: 'muted small', hidden: true });
   const notesUl = el('ul', { className: 'timeline-list' });
   const renderNotesUl = (items) => {
     notesUl.textContent = '';
-    for (const n of items || []) {
-      const del = el('button', { type: 'button', className: 'btn btn-ghost btn-mini', textContent: '×' });
+    if (!items || !items.length) {
+      notesUl.append(el('li', { className: 'muted small', textContent: 'No notes for this vehicle yet.' }));
+      return;
+    }
+    for (const n of items) {
+      const del = el('button', {
+        type: 'button',
+        className: 'btn btn-ghost btn-mini',
+        textContent: '×',
+        title: 'Delete note',
+        'aria-label': 'Delete note',
+      });
       del.addEventListener('click', async () => {
         await api(`/api/notes?site=${encodeURIComponent(siteId)}&id=${n.id}`, { method: 'DELETE' });
-        const next = await api(`/api/notes?site=${encodeURIComponent(siteId)}&vin=${encodeURIComponent(resolvedVin)}`);
+        const next = await api(`/api/notes?site=${encodeURIComponent(siteId)}&vin=${encodeURIComponent(noteKey)}`);
         renderNotesUl(next.items);
       });
       notesUl.append(
@@ -2271,17 +2288,38 @@ function renderVehicleDetailBody(body, data, siteId, vin) {
     }
   };
   renderNotesUl(data.notes || []);
-  noteBtn.addEventListener('click', async () => {
-    if (!noteInput.value.trim()) return;
-    const res = await api(`/api/notes?site=${encodeURIComponent(siteId)}`, {
-      method: 'POST',
-      body: JSON.stringify({ vin: resolvedVin, body: noteInput.value.trim() }),
-    });
-    noteInput.value = '';
-    renderNotesUl(res.items);
+  const submitNote = async () => {
+    const text = noteInput.value.trim();
+    if (!text || !noteKey) return;
+    noteBtn.disabled = true;
+    noteErr.hidden = true;
+    try {
+      const res = await api(`/api/notes?site=${encodeURIComponent(siteId)}`, {
+        method: 'POST',
+        body: JSON.stringify({ vin: noteKey, body: text }),
+      });
+      noteInput.value = '';
+      renderNotesUl(res.items);
+    } catch (err) {
+      noteErr.textContent = `Could not save note: ${err.message}`;
+      noteErr.hidden = false;
+    } finally {
+      noteBtn.disabled = false;
+    }
+  };
+  noteBtn.addEventListener('click', () => void submitNote());
+  noteInput.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      void submitNote();
+    }
   });
+  if (!noteKey) {
+    noteInput.disabled = true;
+    noteBtn.disabled = true;
+  }
   noteRow.append(noteInput, noteBtn);
-  notesSec.append(noteRow, notesUl);
+  notesSec.append(noteRow, noteErr, notesUl);
   body.append(notesSec);
 
   // Facebook Marketplace Flag & Price

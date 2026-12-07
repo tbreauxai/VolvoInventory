@@ -694,6 +694,54 @@ test('in-app vehicle route serves dashboard, resolves stock #, preserves status 
     assert.equal(noHistRes.ok, true);
     assert.equal(noHistRes.vehicle.firstSeenAt, '2026-12-05T12:00:00.000Z');
     assert.deepEqual(noHistRes.timeline, []);
+
+    // 4. Per-vehicle notes: isolated per VIN, separate from manager notes, survive status/sweep updates
+    const noteA = await (
+      await fetch(`${context.base}/api/notes`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ vin: demoVin, body: 'Customer test drive scheduled' }),
+      })
+    ).json();
+    assert.equal(noteA.items.length, 1);
+    assert.ok(noteA.items[0].createdAt);
+
+    await fetch(`${context.base}/api/notes`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ vin: 'YV4L12RK0T1099001', body: 'Second vehicle note' }),
+    });
+
+    // Simulate status/sweep update on demoVin
+    const poll2 = context.db.startPoll({ trigger: 'scheduled' });
+    context.db.finishPoll(poll2, { status: 'ok', vehiclesSeen: 2 });
+    context.db.db
+      .prepare('UPDATE vehicles SET last_seen_at = ?, last_poll_id = ?, record_json = ? WHERE vin = ?')
+      .run(
+        '2026-12-07T12:20:00.000Z',
+        poll2,
+        JSON.stringify({
+          vin: demoVin,
+          title: '2026 Volvo XC60 Plus',
+          year: 2026,
+          make: 'Volvo',
+          model: 'XC60',
+          trim: 'Plus',
+          stock: '',
+          condition: 'Loaner',
+          status: 'In Transit',
+          price: 54000,
+          msrp: 58000,
+        }),
+        demoVin,
+      );
+
+    const demoAfterSweep = await (await fetch(`${context.base}/api/vehicle?vin=${demoVin}`)).json();
+    assert.equal(demoAfterSweep.notes.length, 1);
+    assert.equal(demoAfterSweep.notes[0].body, 'Customer test drive scheduled');
+
+    const generalNotes = await (await fetch(`${context.base}/api/notes`)).json();
+    assert.equal(generalNotes.items.length, 0);
   } finally {
     await stop(context);
   }
