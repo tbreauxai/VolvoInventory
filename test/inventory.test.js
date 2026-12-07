@@ -429,6 +429,45 @@ test('computeTrimmedMedianDiscount trims >3pp outliers iteratively and subtracts
   assert.equal(res.outliers[0].vin, 'V4');
 });
 
+test('computeTrimmedMedianDiscount computes negative discounts to 2 decimals without clamping to 0', () => {
+  // Price above MSRP (no clamping, no null)
+  const gilesXc60 = [
+    { group: 'new', vin: 'G1', msrp: 58610, price: 59069, discount: null },
+  ];
+  const gilesRes = computeTrimmedMedianDiscount(gilesXc60, { allowance: 0 });
+  assert.equal(gilesRes.n, 1);
+  assert.equal(gilesRes.medianPct, -0.78);
+
+  // Price slightly below MSRP, but negative after $1,500 allowance
+  const compXc90 = [
+    { group: 'new', vin: 'C1', msrp: 72000, price: 70960, discount: 1040 },
+  ];
+  const compRes = computeTrimmedMedianDiscount(compXc90, { allowance: 1500 });
+  assert.equal(compRes.n, 1);
+  assert.equal(compRes.medianPct, -0.64);
+
+  // Uses (msrp - price) rather than explicit savings/discount when fees are in price
+  const gilesXc40 = [
+    { group: 'new', vin: 'X1', msrp: 46760, price: 45719, discount: 1500 },
+    { group: 'new', vin: 'X2', msrp: 50710, price: 49669, discount: 1500 },
+    { group: 'new', vin: 'X3', msrp: 54310, price: 53269, discount: 1500 },
+  ];
+  const xc40Res = computeTrimmedMedianDiscount(gilesXc40, { allowance: 0 });
+  assert.equal(xc40Res.n, 3);
+  assert.equal(xc40Res.medianPct, 2.05);
+
+  // Outlier pct rounded to 2 decimals net of allowance (TT14697 = 13.29% vs 15.30% raw)
+  const brXc90 = [
+    { group: 'new', vin: 'BR2', stock: 'TT14696', msrp: 67000, price: 61373 },
+    { group: 'new', vin: 'BR3', stock: 'TT14697', msrp: 74645, price: 63228 },
+  ];
+  const brRes = computeTrimmedMedianDiscount(brXc90, { allowance: 1500 });
+  assert.equal(brRes.n, 1);
+  assert.equal(brRes.outliers.length, 1);
+  assert.equal(brRes.outliers[0].stock, 'TT14697');
+  assert.equal(brRes.outliers[0].pct, 13.29);
+});
+
 test('computeTrimmedMedianPrice and computePriceComparisonRows use raw advertised prices, exact model strings, and 3pt outlier trimming', () => {
   const gilesNew = [
     { group: 'new', year: 2026, model: 'XC40', vin: 'G1', msrp: 52000, price: 49669 },

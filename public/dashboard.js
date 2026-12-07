@@ -929,14 +929,19 @@ function renderManagerStoreComparison() {
   }
 }
 
+function formatSignedPct(pct) {
+  const rounded = Math.round(pct * 100) / 100;
+  const sign = rounded >= 0 ? '+' : '−';
+  return `${sign}${Math.abs(rounded).toFixed(2)}%`;
+}
+
 function trimmedMedianStats(rows, allowance = 0) {
   const items = [];
   for (const row of rows || []) {
     if (row.msrp == null || row.msrp <= 0 || row.price == null) continue;
-    const raw = effectiveDiscount(row);
-    if (raw == null) continue;
-    const adj = Math.max(0, raw - allowance);
-    items.push({ row, pct: (adj / row.msrp) * 100 });
+    const raw = Number(row.msrp) - Number(row.price);
+    const adj = raw - allowance;
+    items.push({ row, pct: (adj / Number(row.msrp)) * 100 });
   }
   if (!items.length) return { medianPct: null, n: 0, outliers: [] };
   let active = items.slice();
@@ -949,7 +954,7 @@ function trimmedMedianStats(rows, allowance = 0) {
     let dropped = false;
     for (const item of active) {
       if (item.pct > med + 3) {
-        outliers.push({ vin: item.row.vin, stock: item.row.stock, pct: Math.round(item.pct * 10) / 10 });
+        outliers.push({ vin: item.row.vin, stock: item.row.stock, pct: Math.round(item.pct * 100) / 100 });
         dropped = true;
       } else {
         next.push(item);
@@ -961,7 +966,7 @@ function trimmedMedianStats(rows, allowance = 0) {
   const sorted = active.map((x) => x.pct).sort((a, b) => a - b);
   const mid = Math.floor(sorted.length / 2);
   const med = sorted.length ? (sorted.length % 2 === 1 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2) : null;
-  return { medianPct: med != null ? Math.round(med * 10) / 10 : null, n: active.length, outliers };
+  return { medianPct: med != null ? Math.round(med * 100) / 100 : null, n: active.length, outliers };
 }
 
 function renderManagerMedians() {
@@ -995,12 +1000,14 @@ function renderManagerMedians() {
         if (stats.medianPct == null) {
           td.textContent = '—';
         } else {
-          td.append(el('strong', { textContent: `${stats.medianPct}%` }));
+          td.append(el('strong', { textContent: formatSignedPct(stats.medianPct) }));
           td.append(
             el('span', {
               className: 'sub',
               textContent: `n=${stats.n}${stats.outliers.length ? ` · ${stats.outliers.length} outlier(s)` : ''}`,
-              title: stats.outliers.map((o) => `${o.stock || o.vin}: ${o.pct}%`).join(', '),
+              title: stats.outliers
+                .map((o) => `${o.stock || o.vin}: ${formatSignedPct(o.pct)} (net of allowances)`)
+                .join(', '),
             }),
           );
         }
@@ -1100,7 +1107,7 @@ function renderManagerPriceDiff() {
         stats[def.id] = trimmedMedianPriceStats(pool);
         if (stats[def.id].n > 0) anyUnits = true;
         for (const o of stats[def.id].outliers) {
-          allOutliers.push(`${def.label} ${model} ${year}: ${o.stock || o.vin} (${o.pct.toFixed(2)}% off MSRP)`);
+          allOutliers.push(`${def.label} ${model} ${year}: ${o.stock || o.vin} (${o.pct.toFixed(2)}% off MSRP, raw)`);
         }
       }
       if (!anyUnits) continue;
@@ -1130,7 +1137,7 @@ function renderManagerPriceDiff() {
             el('span', {
               className: 'sub',
               textContent: `n=${s.n}${s.outliers.length ? ` · ${s.outliers.length} outlier(s)` : ''}`,
-              title: s.outliers.map((o) => `${o.stock || o.vin}: ${o.pct.toFixed(2)}%`).join(', '),
+              title: s.outliers.map((o) => `${o.stock || o.vin}: ${o.pct.toFixed(2)}% off MSRP (raw)`).join(', '),
             }),
           );
         }

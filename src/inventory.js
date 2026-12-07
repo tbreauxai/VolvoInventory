@@ -60,11 +60,9 @@ export function computeTrimmedMedianDiscount(rows, { allowance = 0 } = {}) {
   for (const row of rows || []) {
     if (row.group && row.group !== 'new') continue;
     if (row.msrp == null || row.msrp <= 0 || row.price == null) continue;
-    const rawDiscount =
-      row.discount != null ? Number(row.discount) : row.msrp >= row.price ? row.msrp - row.price : null;
-    if (rawDiscount == null) continue;
-    const adjusted = Math.max(0, rawDiscount - Number(allowance || 0));
-    const pct = (adjusted / row.msrp) * 100;
+    const rawDiscount = Number(row.msrp) - Number(row.price);
+    const adjusted = rawDiscount - Number(allowance || 0);
+    const pct = (adjusted / Number(row.msrp)) * 100;
     items.push({ row, pct });
   }
 
@@ -83,7 +81,7 @@ export function computeTrimmedMedianDiscount(rows, { allowance = 0 } = {}) {
           vin: item.row.vin,
           title: item.row.title,
           stock: item.row.stock,
-          pct: Math.round(item.pct * 10) / 10,
+          pct: Math.round(item.pct * 100) / 100,
         });
         dropped = true;
       } else {
@@ -97,7 +95,7 @@ export function computeTrimmedMedianDiscount(rows, { allowance = 0 } = {}) {
   const finalSorted = active.map((x) => x.pct).sort((a, b) => a - b);
   const finalMed = medianOf(finalSorted);
   return {
-    medianPct: finalMed != null ? Math.round(finalMed * 10) / 10 : null,
+    medianPct: finalMed != null ? Math.round(finalMed * 100) / 100 : null,
     n: active.length,
     outliers,
   };
