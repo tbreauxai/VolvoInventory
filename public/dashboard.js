@@ -67,6 +67,17 @@ function vehicleRouteUrl(siteId, vin, stock = null) {
   return '/';
 }
 
+function externalWebsiteLink(label, url, { className = '' } = {}) {
+  if (!url) return label;
+  return el('a', {
+    ...(className ? { className } : {}),
+    href: url,
+    target: '_blank',
+    rel: 'noopener noreferrer',
+    textContent: label,
+  });
+}
+
 function vehicleLink(label, siteId, vin, { className = '', stock = null } = {}) {
   if (!vin && !stock) return label;
   const link = el('a', {
@@ -297,7 +308,7 @@ function createEventItem(item) {
   const isVehicleEvent = item.vin && !['SCRAPE_FAILED', 'BASELINE_RESET'].includes(item.type);
   if (isVehicleEvent) {
     actions.append(
-      vehicleLink('View vehicle', state.siteId, item.vin, { className: 'btn btn-ghost btn-mini' }),
+      vehicleLink('History', state.siteId, item.vin, { className: 'btn btn-ghost btn-mini' }),
     );
   }
   if (!item.seen) {
@@ -321,7 +332,9 @@ function createEventItem(item) {
   top.append(actions);
 
   const headline = el('h3');
-  if (isVehicleEvent) {
+  if (item.url) {
+    headline.append(externalWebsiteLink(itemTitle(item), item.url));
+  } else if (isVehicleEvent) {
     headline.append(vehicleLink(itemTitle(item), state.siteId, item.vin));
   } else {
     headline.textContent = itemTitle(item);
@@ -519,6 +532,7 @@ function renderInventoryTable(table, rows, emptyText, { showGroup = false } = {}
         ['Listed Price', 'num'],
         ['Changed', ''],
         ['Status', ''],
+        ['History', ''],
       ];
 
   const head = el('tr');
@@ -549,7 +563,7 @@ function renderInventoryTable(table, rows, emptyText, { showGroup = false } = {}
     const vehicle = el('td');
     const label =
       [item.year, item.make, item.model, item.trim].filter(Boolean).join(' ') || item.title || '—';
-    vehicle.append(vehicleLink(label, state.siteId, item.vin, { stock: item.stock }));
+    vehicle.append(item.detailUrl ? externalWebsiteLink(label, item.detailUrl) : label);
     if (item.stock) vehicle.append(el('span', { className: 'sub', textContent: `Stock ${item.stock}` }));
     row.append(vehicle);
 
@@ -640,6 +654,14 @@ function renderInventoryTable(table, rows, emptyText, { showGroup = false } = {}
     row.append(change);
 
     row.append(el('td', { textContent: item.status || '—' }));
+    row.append(
+      el('td', {}, [
+        vehicleLink('History', state.siteId, item.vin, {
+          className: 'btn btn-ghost btn-mini',
+          stock: item.stock,
+        }),
+      ]),
+    );
     tbody.append(row);
   }
   table.append(tbody);
@@ -1275,9 +1297,17 @@ function renderManagerDiscounts() {
       [best.year, best.make, best.model, best.trim].filter(Boolean).join(' ') || best.title || '—';
     card.append(
       el('div', { className: 'manager-discount-title' }, [
-        vehicleLink(titleText, best.siteId || 'giles', best.vin, { stock: best.stock }),
+        best.detailUrl ? externalWebsiteLink(titleText, best.detailUrl) : titleText,
       ]),
     );
+    if (best.vin || best.stock) {
+      head.append(
+        vehicleLink('History', best.siteId || 'giles', best.vin, {
+          className: 'btn btn-ghost btn-mini',
+          stock: best.stock,
+        }),
+      );
+    }
 
     const idParts = [best.stock ? `Stock #${best.stock}` : null, best.vin || null].filter(Boolean);
     if (idParts.length) {
@@ -1365,7 +1395,8 @@ function renderManagerView(priceChanges, stalePreOwned) {
         [payload.year, payload.make, payload.model, payload.trim].filter(Boolean).join(' ') ||
         payload.title ||
         '—';
-      vehicle.append(vehicleLink(label, itemSite, itemVin, { stock: payload.stock }));
+      const extUrl = item.url || payload.url;
+      vehicle.append(extUrl ? externalWebsiteLink(label, extUrl) : label);
       if (payload.stock) vehicle.append(el('span', { className: 'sub', textContent: `Stock ${payload.stock}` }));
       row.append(vehicle);
 
@@ -1396,7 +1427,7 @@ function renderManagerView(priceChanges, stalePreOwned) {
       const vdpCell = el('td');
       if (itemVin || payload.stock) {
         vdpCell.append(
-          vehicleLink('View', itemSite, itemVin, { className: 'btn btn-ghost btn-mini', stock: payload.stock }),
+          vehicleLink('History', itemSite, itemVin, { className: 'btn btn-ghost btn-mini', stock: payload.stock }),
         );
       } else {
         vdpCell.textContent = '—';
@@ -1435,7 +1466,7 @@ function renderManagerView(priceChanges, stalePreOwned) {
       const vehicle = el('td');
       const label =
         [row.year, row.make, row.model, row.trim].filter(Boolean).join(' ') || row.title || '—';
-      vehicle.append(vehicleLink(label, row.siteId || 'giles', row.vin, { stock: row.stock }));
+      vehicle.append(row.detailUrl ? externalWebsiteLink(label, row.detailUrl) : label);
       if (row.stock) vehicle.append(el('span', { className: 'sub', textContent: `Stock ${row.stock}` }));
       tr.append(vehicle);
 
@@ -1455,7 +1486,7 @@ function renderManagerView(priceChanges, stalePreOwned) {
       const vdpCell = el('td');
       if (row.vin || row.stock) {
         vdpCell.append(
-          vehicleLink('View', row.siteId || 'giles', row.vin, { className: 'btn btn-ghost btn-mini', stock: row.stock }),
+          vehicleLink('History', row.siteId || 'giles', row.vin, { className: 'btn btn-ghost btn-mini', stock: row.stock }),
         );
       } else {
         vdpCell.textContent = '—';
@@ -2023,7 +2054,8 @@ function renderPriceLog() {
       });
       tr.append(el('td', { textContent: relativeTime(item.createdAt), title: fullTime(item.createdAt) }));
       tr.append(el('td', { textContent: storeLabel(item.siteId) }));
-      tr.append(el('td', {}, [vehicleLink(item.title || item.vin, itemSite, item.vin, { stock: item.stock })]));
+      const extUrl = item.url || item.detailUrl;
+      tr.append(el('td', {}, [extUrl ? externalWebsiteLink(item.title || item.vin, extUrl) : (item.title || item.vin)]));
       tr.append(el('td', { className: 'num', textContent: item.stock || '—' }));
       tr.append(el('td', { className: 'vin', textContent: item.vin }));
       tr.append(
@@ -2052,7 +2084,7 @@ function renderPriceLog() {
       const vdp = el('td');
       vdp.append(
         item.vin || item.stock
-          ? vehicleLink('View', itemSite, item.vin, { className: 'btn btn-ghost btn-mini', stock: item.stock })
+          ? vehicleLink('History', itemSite, item.vin, { className: 'btn btn-ghost btn-mini', stock: item.stock })
           : '—',
       );
       tr.append(vdp);
@@ -2125,7 +2157,8 @@ function renderSoldLog() {
       });
       tr.append(el('td', { textContent: relativeTime(item.removedAt), title: fullTime(item.removedAt) }));
       tr.append(el('td', { textContent: storeLabel(item.siteId) }));
-      tr.append(el('td', {}, [vehicleLink(item.title || item.vin, itemSite, item.vin, { stock: item.stock })]));
+      const extUrl = item.url || item.detailUrl;
+      tr.append(el('td', {}, [extUrl ? externalWebsiteLink(item.title || item.vin, extUrl) : (item.title || item.vin)]));
       tr.append(el('td', { className: 'num', textContent: item.stock || '—' }));
       tr.append(el('td', { className: 'vin', textContent: item.vin }));
       tr.append(el('td', { className: 'num', textContent: item.lastPrice != null ? moneyFmt.format(item.lastPrice) : '—' }));
@@ -2133,7 +2166,7 @@ function renderSoldLog() {
       const vdp = el('td');
       vdp.append(
         item.vin || item.stock
-          ? vehicleLink('View', itemSite, item.vin, { className: 'btn btn-ghost btn-mini', stock: item.stock })
+          ? vehicleLink('History', itemSite, item.vin, { className: 'btn btn-ghost btn-mini', stock: item.stock })
           : '—',
       );
       tr.append(vdp);
