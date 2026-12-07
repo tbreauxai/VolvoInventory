@@ -20,6 +20,7 @@ import { onRequest as seenRoute } from '../functions/api/seen.js';
 import { onRequest as sweepRoute } from '../functions/api/sweep.js';
 import { onRequest as captureRoute } from '../functions/api/capture.js';
 import { onRequest as dailyRoute } from '../functions/api/daily.js';
+import { onRequest as dailyCsvRoute } from '../functions/api/daily.csv.js';
 
 const NOW = '2026-11-03T12:00:00.000Z';
 
@@ -1372,6 +1373,27 @@ test('sweep stores daily snapshots and past-day daily/inventory reconstructs tot
     assert.equal(dec6Inv.source, 'reconstructed');
     const dec6New = dec6Inv.new.find((v) => v.vin === 'YV4NEW00000000001');
     assert.equal(dec6New.price, 65000, 'post-Dec 6 price change should be reversed');
+
+    const dec6DailyCsvRes = await dailyCsvRoute({
+      request: new Request('https://dash.test/api/daily.csv?site=giles&date=2026-12-06'),
+      env: fixture.env,
+    });
+    assert.equal(dec6DailyCsvRes.status, 200);
+    assert.match(dec6DailyCsvRes.headers.get('content-disposition') || '', /daily-summary-giles-2026-12-06\.csv/);
+    const dec6DailyCsv = await dec6DailyCsvRes.text();
+    assert.match(dec6DailyCsv, /date,siteId,store,total,new,demo,used,inTransit,arrivals,sold,priceChanges,source/);
+    assert.match(dec6DailyCsv, /2026-12-06,giles,Giles,4,1,1,1,1,0,0,1,reconstructed/);
+    assert.match(dec6DailyCsv, /PRICE_CHANGED,2026-12-06T21:59:29\.000Z,giles,YV4NEW00000000001,Price drop/);
+
+    const dec6InvCsvRes = await inventoryCsvRoute({
+      request: new Request('https://dash.test/api/inventory.csv?site=giles&date=2026-12-06'),
+      env: fixture.env,
+    });
+    assert.equal(dec6InvCsvRes.status, 200);
+    assert.match(dec6InvCsvRes.headers.get('content-disposition') || '', /inventory-giles-2026-12-06\.csv/);
+    const dec6InvCsv = await dec6InvCsvRes.text();
+    assert.match(dec6InvCsv, /YV4NEW00000000001/);
+    assert.match(dec6InvCsv, /65000/);
 
     // Now test that runD1Sweep writes per-day snapshots for the sweep day
     fixture.sqlite.exec("DELETE FROM vehicles WHERE site_id = 'giles'; DELETE FROM polls WHERE site_id = 'giles';");

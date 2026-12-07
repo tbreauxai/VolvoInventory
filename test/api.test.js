@@ -751,6 +751,13 @@ test('in-app vehicle route serves dashboard, resolves stock #, preserves status 
     const pastInv = await (await fetch(`${context.base}/api/inventory?date=2026-12-06`)).json();
     assert.equal(pastInv.ok, true);
     assert.equal(pastInv.counts.total, pastGiles.total);
+
+    const pastDailyCsv = await (await fetch(`${context.base}/api/daily.csv?date=2026-12-06&site=giles`)).text();
+    assert.match(pastDailyCsv, /date,siteId,store,total,new,demo,used,inTransit,arrivals,sold,priceChanges,source/);
+    assert.match(pastDailyCsv, new RegExp(`2026-12-06,giles,Giles,${pastGiles.total},`));
+
+    const pastInvCsv = await (await fetch(`${context.base}/api/inventory.csv?date=2026-12-06`)).text();
+    assert.match(pastInvCsv, /vin,year,make,model/);
   } finally {
     await stop(context);
   }

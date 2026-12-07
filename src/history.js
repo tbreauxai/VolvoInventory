@@ -788,3 +788,76 @@ export function soldLogCsv(items) {
   }
   return `${lines.join('\r\n')}\r\n`;
 }
+
+export function dailySummaryCsv(summary, { siteId = null } = {}) {
+  const date = summary?.date || '';
+  const allPriceChanges = [
+    ...(summary?.priceChanges?.giles || []),
+    ...(summary?.priceChanges?.competitors || []),
+  ];
+  const allEvents = [
+    ...(summary?.arrivals || []),
+    ...(summary?.sold || []),
+    ...allPriceChanges,
+  ];
+  const storeRows = (summary?.storeCounts || []).filter(
+    (sc) => !siteId || siteId === 'all' || sc.siteId === siteId,
+  );
+  const filteredEvents = allEvents
+    .filter((e) => !siteId || siteId === 'all' || (e.siteId || 'giles') === siteId)
+    .sort((a, b) => {
+      const cmp = String(b.createdAt || '').localeCompare(String(a.createdAt || ''));
+      return cmp !== 0 ? cmp : Number(b.id || 0) - Number(a.id || 0);
+    });
+
+  const summaryHeaders = [
+    'date',
+    'siteId',
+    'store',
+    'total',
+    'new',
+    'demo',
+    'used',
+    'inTransit',
+    'arrivals',
+    'sold',
+    'priceChanges',
+    'source',
+  ];
+  const lines = [summaryHeaders.join(',')];
+  for (const sc of storeRows) {
+    const arrivalsCount = (summary?.arrivals || []).filter((e) => (e.siteId || 'giles') === sc.siteId).length;
+    const soldCount = (summary?.sold || []).filter((e) => (e.siteId || 'giles') === sc.siteId).length;
+    const priceChangesCount = allPriceChanges.filter((e) => (e.siteId || 'giles') === sc.siteId).length;
+    lines.push(
+      [
+        date,
+        sc.siteId,
+        sc.label || sc.siteId,
+        sc.total ?? 0,
+        sc.new ?? 0,
+        sc.loaner ?? 0,
+        sc.preOwned ?? 0,
+        sc.inTransit ?? 0,
+        arrivalsCount,
+        soldCount,
+        priceChangesCount,
+        sc.source || '',
+      ]
+        .map(csvCell)
+        .join(','),
+    );
+  }
+
+  lines.push('');
+  const eventHeaders = ['eventType', 'createdAt', 'siteId', 'vin', 'message', 'url'];
+  lines.push(eventHeaders.join(','));
+  for (const ev of filteredEvents) {
+    lines.push(
+      [ev.type, ev.createdAt, ev.siteId || 'giles', ev.vin, ev.message, ev.url || '']
+        .map(csvCell)
+        .join(','),
+    );
+  }
+  return `${lines.join('\r\n')}\r\n`;
+}

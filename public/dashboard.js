@@ -2452,6 +2452,8 @@ async function loadDailyView() {
   if (title) title.textContent = `${storeLabel(siteId)} — Daily Summary`;
   const date = input?.value || new Date().toISOString().slice(0, 10);
   if (input && !input.value) input.value = date;
+  const csvBtn = $('dailyCsvBtn');
+  if (csvBtn) csvBtn.href = withSite(`/api/daily.csv?date=${encodeURIComponent(date)}`);
   container.textContent = 'Loading daily summary…';
   try {
     const [data, invData] = await Promise.all([

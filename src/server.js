@@ -6,6 +6,7 @@ import { collectInventory, inventoryCsv } from './inventory.js';
 import {
   addNote,
   buildInventoryAtDate,
+  dailySummaryCsv,
   listMarketplace,
   listNotes,
   priceLogCsv,
@@ -175,6 +176,25 @@ export function createHttpServer({ config, logger, db, scheduler, client }) {
           hasSiteColumn: false,
         });
         sendJson(res, 200, result);
+        return;
+      }
+
+      if (url.pathname === '/api/daily.csv' && method === 'GET') {
+        const date = url.searchParams.get('date') || new Date().toISOString().slice(0, 10);
+        const siteId = url.searchParams.get('site') || 'giles';
+        const result = await queryDailySummary(db.db, {
+          date,
+          sites: [{ id: 'giles', shortLabel: 'Giles', allowanceDeduction: 0 }],
+          hasSiteColumn: false,
+        });
+        const csv = dailySummaryCsv(result, { siteId });
+        res.writeHead(200, {
+          'Content-Type': 'text/csv; charset=utf-8',
+          'Content-Disposition': `attachment; filename="daily-summary-${siteId}-${result.date}.csv"`,
+          'Cache-Control': 'no-store',
+          'Content-Length': Buffer.byteLength(csv),
+        });
+        res.end(csv);
         return;
       }
 
