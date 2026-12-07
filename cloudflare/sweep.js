@@ -449,10 +449,34 @@ export async function runD1Sweep({
 
     const snapshotKey = `snapshot_count:${siteId}`;
     const snapRow = await db.prepare('SELECT value FROM meta WHERE key = ?').bind(snapshotKey).first();
-    const nextSnapCount = (snapRow ? Number(snapRow.value) || 0 : 0) + diff.sightings.length;
+    const dayKey = String(finishedAt).slice(0, 10);
+    const snapIdRow = await db
+      .prepare('SELECT COALESCE(MAX(id), 0) AS max_id FROM snapshots WHERE site_id = ?')
+      .bind(siteId)
+      .first();
+    let nextSnapshotId = (snapIdRow ? Number(snapIdRow.max_id) : 0) + 1;
+    const existingDaySnapsRes = await db
+      .prepare(
+        `SELECT id, vin, price, status, condition, stock FROM snapshots
+         WHERE site_id = ? AND day_key = ?
+         AND id IN (SELECT MAX(id) FROM snapshots WHERE site_id = ? AND day_key = ? GROUP BY vin)`,
+      )
+      .bind(siteId, dayKey, siteId, dayKey)
+      .all();
+    const existingDaySnapByVin = new Map(
+      (existingDaySnapsRes?.results || []).map((row) => [row.vin, row]),
+    );
+    let insertedSnapshots = 0;
 
     const stmts = [];
     for (const record of diff.sightings) {
+      const recordJson = JSON.stringify(record);
+      const snapStatus = record.stock ? record.status ?? null : 'In Transit';
+      const effectiveDiscount =
+        record.discount ??
+        (record.msrp != null && record.price != null && record.msrp >= record.price
+          ? record.msrp - record.price
+          : null);
       stmts.push(
         db
           .prepare(
@@ -465,8 +489,48 @@ export async function runD1Sweep({
                removed_at = NULL,
                record_json = excluded.record_json`,
           )
-          .bind(siteId, record.vin, finishedAt, finishedAt, pollId, JSON.stringify(record)),
+          .bind(siteId, record.vin, finishedAt, finishedAt, pollId, recordJson),
       );
+      const prevDaySnap = existingDaySnapByVin.get(record.vin);
+      const sameDayState =
+        prevDaySnap &&
+        (prevDaySnap.price ?? null) === (record.price ?? null) &&
+        (prevDaySnap.status ?? null) === snapStatus &&
+        (prevDaySnap.condition ?? null) === (record.condition ?? null) &&
+        (prevDaySnap.stock ?? null) === (record.stock ?? null);
+      if (sameDayState) {
+        stmts.push(
+          db
+            .prepare(
+              'UPDATE snapshots SET poll_id = ?, captured_at = ?, record_json = ? WHERE site_id = ? AND id = ?',
+            )
+            .bind(pollId, finishedAt, recordJson, siteId, prevDaySnap.id),
+        );
+      } else {
+        insertedSnapshots += 1;
+        stmts.push(
+          db
+            .prepare(
+              `INSERT INTO snapshots (site_id, id, poll_id, vin, captured_at, day_key, price, msrp, discount, status, condition, stock, record_json)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            )
+            .bind(
+              siteId,
+              nextSnapshotId++,
+              pollId,
+              record.vin,
+              finishedAt,
+              dayKey,
+              record.price ?? null,
+              record.msrp ?? null,
+              effectiveDiscount,
+              snapStatus,
+              record.condition ?? null,
+              record.stock ?? null,
+              recordJson,
+            ),
+        );
+      }
       if (record.price != null) {
         stmts.push(
           db
@@ -475,6 +539,7 @@ export async function runD1Sweep({
         );
       }
     }
+    const nextSnapCount = (snapRow ? Number(snapRow.value) || 0 : 0) + insertedSnapshots;
 
     for (const update of diff.missingUpdates) {
       stmts.push(
