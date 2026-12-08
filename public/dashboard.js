@@ -131,27 +131,70 @@ function fullTime(iso) {
   }
 }
 
+const CACHE_DB_NAME = 'watcher-cache';
+const CACHE_STORE_NAME = 'apiCache';
 const CACHE_PREFIX = 'watcher.cache:';
+let cacheDbPromise = null;
 
-function saveApiCache(path, data) {
-  const key = `${CACHE_PREFIX}${path}`;
-  const payload = JSON.stringify({ savedAt: Date.now(), data });
-  try {
-    localStorage.setItem(key, payload);
-  } catch {
+function openCacheDb() {
+  if (typeof indexedDB === 'undefined') return Promise.resolve(null);
+  if (cacheDbPromise) return cacheDbPromise;
+  cacheDbPromise = new Promise((resolve) => {
     try {
-      const keys = Object.keys(localStorage).filter((k) => k.startsWith(CACHE_PREFIX));
-      for (const k of keys.slice(0, Math.max(1, Math.floor(keys.length / 2)))) {
-        localStorage.removeItem(k);
-      }
-      localStorage.setItem(key, payload);
+      const req = indexedDB.open(CACHE_DB_NAME, 1);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains(CACHE_STORE_NAME)) {
+          db.createObjectStore(CACHE_STORE_NAME, { keyPath: 'path' });
+        }
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => resolve(null);
     } catch {
-      // ignore storage quota errors
+      resolve(null);
     }
+  });
+  return cacheDbPromise;
+}
+
+async function saveApiCache(path, data) {
+  const entry = { path, savedAt: Date.now(), data };
+  const db = await openCacheDb();
+  if (db) {
+    try {
+      await new Promise((resolve, reject) => {
+        const tx = db.transaction(CACHE_STORE_NAME, 'readwrite');
+        tx.objectStore(CACHE_STORE_NAME).put(entry);
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error);
+      });
+      return;
+    } catch {
+      // fall through to localStorage
+    }
+  }
+  try {
+    localStorage.setItem(`${CACHE_PREFIX}${path}`, JSON.stringify(entry));
+  } catch {
+    // ignore storage quota errors
   }
 }
 
-function readApiCache(path) {
+async function readApiCache(path) {
+  const db = await openCacheDb();
+  if (db) {
+    try {
+      const entry = await new Promise((resolve, reject) => {
+        const tx = db.transaction(CACHE_STORE_NAME, 'readonly');
+        const req = tx.objectStore(CACHE_STORE_NAME).get(path);
+        req.onsuccess = () => resolve(req.result || null);
+        req.onerror = () => reject(req.error);
+      });
+      if (entry && 'data' in entry) return entry;
+    } catch {
+      // fall through to localStorage
+    }
+  }
   try {
     const raw = localStorage.getItem(`${CACHE_PREFIX}${path}`);
     if (!raw) return null;
@@ -183,12 +226,12 @@ async function api(path, options = {}) {
     const data = await response.json();
     if (isGet) {
       state.cachedAt = null;
-      saveApiCache(path, data);
+      void saveApiCache(path, data);
     }
     return data;
   } catch (error) {
     if (isGet) {
-      const cached = readApiCache(path);
+      const cached = await readApiCache(path);
       if (cached) {
         state.cachedAt = cached.savedAt || Date.now();
         return cached.data;
