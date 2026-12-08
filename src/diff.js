@@ -296,7 +296,7 @@ export function computeChanges({
   }
 
   if (!baseline && allowRemovals) {
-    const requiredMisses = Number(config.changes.removalMissedPolls) || 2;
+    const requiredMisses = Number(config.changes.removalMissedPolls) || 1;
     for (const prior of previous) {
       if (current.has(prior.vin) || prior.removedAt) continue;
       const missingPolls = (prior.missingPolls || 0) + 1;
@@ -307,7 +307,7 @@ export function computeChanges({
           vin: prior.vin,
           type: 'REMOVED_OR_SOLD',
           priority: PRIORITY.REMOVED_OR_SOLD,
-          message: `Removed or sold after ${missingPolls} clean polls: ${record.title || prior.vin}`,
+          message: `Removed or sold after ${missingPolls} clean ${missingPolls === 1 ? 'poll' : 'polls'}: ${record.title || prior.vin}`,
           url: record.detailUrl || null,
           payload: {
             ...basePayload(record),

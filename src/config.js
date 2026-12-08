@@ -125,8 +125,8 @@ export function loadConfig({ cwd = process.cwd(), env = process.env } = {}) {
   requireValue(config.extraction.embedded?.markers?.length, 'extraction.embedded.markers is required');
   requireValue(config.extraction.dom?.cardSelectors?.length, 'extraction.dom.cardSelectors is required');
   requireValue(
-    Number(config.changes.removalMissedPolls) >= 2,
-    'changes.removalMissedPolls must be 2 or more',
+    Number(config.changes.removalMissedPolls) >= 1,
+    'changes.removalMissedPolls must be 1 or more',
   );
   requireValue(
     Number(config.changes.breakerMinFraction) > 0 && Number(config.changes.breakerMinFraction) <= 1,

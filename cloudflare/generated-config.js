@@ -288,7 +288,7 @@ export const siteConfig = {
     }
   },
   "changes": {
-    "removalMissedPolls": 2,
+    "removalMissedPolls": 1,
     "minPriceChange": 50,
     "minMileageChange": 1,
     "breakerMinFraction": 0.7,

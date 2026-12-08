@@ -259,13 +259,13 @@ test('csv export carries the app columns and escapes quotes and commas', () => {
   const [header, row, loanerRow] = csv.trim().split('\n');
   assert.equal(
     header,
-    'group,vin,year,make,model,trim,stock,mileage,price,priceText,msrp,discount,fees,offers,conditionalOffers,firstPrice,priceChangeCount,lastPriceDelta,lastPriceChangeAt,daysSincePriceChange,lastChangeAt,daysSinceChange,daysOnLot,status,condition,firstSeenAt,detailUrl',
+    'group,vin,year,make,model,trim,exteriorColor,interiorColor,stock,mileage,price,priceText,msrp,discount,fees,offers,conditionalOffers,firstPrice,priceChangeCount,lastPriceDelta,lastPriceChangeAt,daysSincePriceChange,lastChangeAt,daysSinceChange,daysOnLot,status,condition,firstSeenAt,detailUrl',
   );
   assert.match(
     row,
-    /^new,YV4M22RJ6V1598106,2027,Volvo,XC60,"B5, ""Core""",,8,51994,"\$51,994",54994,3000,,,,49994,1,-1000,/,
+    /^new,YV4M22RJ6V1598106,2027,Volvo,XC60,"B5, ""Core""",,,,8,51994,"\$51,994",54994,3000,,,,49994,1,-1000,/,
   );
-  assert.match(loanerRow, /^loaner,YV4M22RJ6V1598107,2026,Volvo,XC40,B5 Plus,55686,,42319/);
+  assert.match(loanerRow, /^loaner,YV4M22RJ6V1598107,2026,Volvo,XC40,B5 Plus,,,55686,,42319/);
 });
 
 test('the inventory API returns every list with VIN, mileage and price', async () => {
@@ -333,7 +333,7 @@ test('the inventory API returns every list with VIN, mileage and price', async (
     assert.match(csvResponse.headers.get('content-type'), /text\/csv/);
     assert.match(csvResponse.headers.get('content-disposition'), /inventory\.csv/);
     const csv = await csvResponse.text();
-    assert.match(csv, /^group,vin,year,make,model,trim,stock,mileage,price,/);
+    assert.match(csv, /^group,vin,year,make,model,trim,exteriorColor,interiorColor,stock,mileage,price,/);
     assert.match(csv, /YV4M22RJ6V1598201/);
     assert.match(csv, /YV4M22RJ6V1598202/);
     assert.match(csv, /^loaner,YV4M22RJ6V1598203,/m);

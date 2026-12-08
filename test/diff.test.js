@@ -114,11 +114,24 @@ test('mileage changes are reported, missing mileage is not', () => {
   assert.equal(noEvent.events.length, 0);
 });
 
-test('a VIN is only removed after two consecutive clean misses', () => {
-  const first = computeChanges({
+test('a VIN is removed on the first clean miss by default (and supports multi-miss thresholds)', () => {
+  const immediate = computeChanges({
     current: new Map([['A', record('A')]]),
     previous: [prior('A'), prior('B')],
     config,
+    now,
+  });
+  const immediateRemoval = immediate.events.find((event) => event.type === 'REMOVED_OR_SOLD');
+  assert.ok(immediateRemoval);
+  assert.equal(immediateRemoval.vin, 'B');
+  assert.equal(immediateRemoval.payload.missingPolls, 1);
+  assert.equal(immediate.removals[0].vin, 'B');
+
+  const twoMissConfig = { ...config, changes: { ...config.changes, removalMissedPolls: 2 } };
+  const first = computeChanges({
+    current: new Map([['A', record('A')]]),
+    previous: [prior('A'), prior('B')],
+    config: twoMissConfig,
     now,
   });
   assert.equal(first.events.filter((event) => event.type === 'REMOVED_OR_SOLD').length, 0);
@@ -127,7 +140,7 @@ test('a VIN is only removed after two consecutive clean misses', () => {
   const second = computeChanges({
     current: new Map([['A', record('A')]]),
     previous: [prior('A'), prior('B', { missingPolls: 1 })],
-    config,
+    config: twoMissConfig,
     now,
   });
   const removal = second.events.find((event) => event.type === 'REMOVED_OR_SOLD');

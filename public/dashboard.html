@@ -271,7 +271,7 @@
             <li>Competitor stores are never crawled from the server; their pages are captured in a browser and pushed to the same database.</li>
             <li>Detail pages, lead forms, trade and finance tools are never requested.</li>
             <li>One request at a time with a 1&nbsp;second delay and an identifying User-Agent.</li>
-            <li>A VIN is only marked sold after two consecutive clean polls miss it; a sweep under 70% of the previous count trips the breaker instead.</li>
+            <li>A VIN is marked sold as soon as a clean poll misses it (and returns as a listing if it reappears); a sweep under 70% of the previous count trips the breaker instead.</li>
           </ul>
           <h3>Recent sweeps</h3>
           <ul class="poll-list" id="pollList"></ul>

@@ -93,21 +93,13 @@ test('second sweep emits new listing, price and status events, then stages a rem
     assert.ok(types.includes('NEW_LISTING'));
     assert.ok(types.includes('PRICE_CHANGED'));
     assert.ok(types.includes('STATUS_CHANGED'));
-    assert.ok(!types.includes('REMOVED_OR_SOLD'));
+    assert.ok(types.includes('REMOVED_OR_SOLD'));
 
     const statusEvent = context.db
       .listEvents({ limit: 50 })
       .find((event) => event.type === 'STATUS_CHANGED');
     assert.equal(statusEvent.payload.status.new, 'In Transit');
 
-    const missingVehicle = context.db
-      .getAllVehicles()
-      .find((vehicle) => vehicle.vin === original[3].vin);
-    assert.equal(missingVehicle.missingPolls, 1);
-    assert.equal(missingVehicle.removedAt, null);
-
-    const third = await context.sweeper.run({ trigger: 'test' });
-    assert.equal(third.ok, true);
     const removal = context.db
       .listEvents({ limit: 50 })
       .find((event) => event.type === 'REMOVED_OR_SOLD');
@@ -533,13 +525,6 @@ test('removal detection waits for a usable pagination total', async () => {
     const verified = await context.sweeper.run({ trigger: 'test' });
     assert.equal(verified.ok, true);
     assert.equal(verified.pagination.removalsAllowed, true);
-    missingVehicle = context.db
-      .getAllVehicles()
-      .find((vehicle) => vehicle.vin === missingVin);
-    assert.equal(missingVehicle.missingPolls, 1);
-
-    const sold = await context.sweeper.run({ trigger: 'test' });
-    assert.equal(sold.ok, true);
     const removal = context.db
       .listEvents({ limit: 50 })
       .find((event) => event.type === 'REMOVED_OR_SOLD');

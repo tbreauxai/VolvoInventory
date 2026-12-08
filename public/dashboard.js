@@ -564,7 +564,9 @@ function renderInventoryTable(table, rows, emptyText, { showGroup = false } = {}
     const label =
       [item.year, item.make, item.model, item.trim].filter(Boolean).join(' ') || item.title || '—';
     vehicle.append(item.detailUrl ? externalWebsiteLink(label, item.detailUrl) : label);
-    if (item.stock) vehicle.append(el('span', { className: 'sub', textContent: `Stock ${item.stock}` }));
+    const colorSummary = [item.exteriorColor, item.interiorColor].filter(Boolean).join(' / ');
+    const subText = [item.stock ? `Stock ${item.stock}` : null, colorSummary].filter(Boolean).join(' · ');
+    if (subText) vehicle.append(el('span', { className: 'sub', textContent: subText }));
     row.append(vehicle);
 
     row.append(
@@ -675,6 +677,8 @@ function vehicleSearchText(item) {
     item.make,
     item.model,
     item.trim,
+    item.exteriorColor,
+    item.interiorColor,
     item.title,
     item.condition,
     item.status,
@@ -2250,6 +2254,8 @@ function renderVehicleDetailBody(body, data, siteId, vin) {
     ['Year', v?.year ?? '—'],
     ['Model', v?.model ?? '—'],
     ['Trim', v?.trim ?? '—'],
+    ['Exterior Color', v?.exteriorColor || '—'],
+    ['Interior Color', v?.interiorColor || '—'],
     ['Stock #', v?.stock || '—'],
     ['VIN', resolvedVin, 'vin'],
     ['MSRP', v?.msrp != null ? moneyFmt.format(v.msrp) : '—'],
