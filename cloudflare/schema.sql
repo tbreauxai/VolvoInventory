@@ -45,6 +45,7 @@ CREATE TABLE IF NOT EXISTS vehicles (
 );
 
 CREATE INDEX IF NOT EXISTS vehicles_site ON vehicles(site_id, removed_at);
+CREATE INDEX IF NOT EXISTS vehicles_site_seen ON vehicles(site_id, first_seen_at, removed_at);
 
 CREATE TABLE IF NOT EXISTS events (
   site_id TEXT NOT NULL DEFAULT 'giles',
@@ -65,6 +66,7 @@ CREATE TABLE IF NOT EXISTS events (
 CREATE INDEX IF NOT EXISTS events_unseen ON events(site_id, seen_at, dismissed_at, id);
 CREATE INDEX IF NOT EXISTS events_type ON events(site_id, type, id);
 CREATE INDEX IF NOT EXISTS events_vin ON events(site_id, vin, id);
+CREATE INDEX IF NOT EXISTS events_site_created ON events(site_id, created_at DESC, id DESC);
 
 -- The price each VIN was first listed at. The watcher derives this from its oldest retained
 -- snapshot so the dashboard can show "since first seen" price changes without shipping the
@@ -101,6 +103,7 @@ CREATE TABLE IF NOT EXISTS snapshots (
 
 CREATE INDEX IF NOT EXISTS snapshots_site_day ON snapshots(site_id, day_key, vin);
 CREATE INDEX IF NOT EXISTS snapshots_site_vin ON snapshots(site_id, vin, captured_at);
+CREATE INDEX IF NOT EXISTS snapshots_site_captured ON snapshots(site_id, captured_at);
 
 CREATE TABLE IF NOT EXISTS notes (
   id INTEGER PRIMARY KEY AUTOINCREMENT,

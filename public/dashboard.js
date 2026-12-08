@@ -131,23 +131,71 @@ function fullTime(iso) {
   }
 }
 
-async function api(path, options = {}) {
-  const response = await fetch(path, {
-    cache: 'no-store',
-    headers: { 'Content-Type': 'application/json' },
-    ...options,
-  });
-  if (!response.ok) {
-    let message = `HTTP ${response.status}`;
+const CACHE_PREFIX = 'watcher.cache:';
+
+function saveApiCache(path, data) {
+  const key = `${CACHE_PREFIX}${path}`;
+  const payload = JSON.stringify({ savedAt: Date.now(), data });
+  try {
+    localStorage.setItem(key, payload);
+  } catch {
     try {
-      const body = await response.json();
-      if (body.error) message = body.error;
+      const keys = Object.keys(localStorage).filter((k) => k.startsWith(CACHE_PREFIX));
+      for (const k of keys.slice(0, Math.max(1, Math.floor(keys.length / 2)))) {
+        localStorage.removeItem(k);
+      }
+      localStorage.setItem(key, payload);
     } catch {
-      // keep the status message
+      // ignore storage quota errors
     }
-    throw new Error(message);
   }
-  return response.json();
+}
+
+function readApiCache(path) {
+  try {
+    const raw = localStorage.getItem(`${CACHE_PREFIX}${path}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    return parsed && 'data' in parsed ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+async function api(path, options = {}) {
+  const isGet = !options.method || options.method.toUpperCase() === 'GET';
+  try {
+    const response = await fetch(path, {
+      cache: 'no-store',
+      headers: { 'Content-Type': 'application/json' },
+      ...options,
+    });
+    if (!response.ok) {
+      let message = `HTTP ${response.status}`;
+      try {
+        const body = await response.json();
+        if (body.error) message = body.error;
+      } catch {
+        // keep the status message
+      }
+      throw new Error(message);
+    }
+    const data = await response.json();
+    if (isGet) {
+      state.cachedAt = null;
+      saveApiCache(path, data);
+    }
+    return data;
+  } catch (error) {
+    if (isGet) {
+      const cached = readApiCache(path);
+      if (cached) {
+        state.cachedAt = cached.savedAt || Date.now();
+        return cached.data;
+      }
+    }
+    throw error;
+  }
 }
 
 function setConnection(kind, text) {
@@ -1864,7 +1912,11 @@ async function load({ quiet = false } = {}) {
   if (inventoryResult.status === 'fulfilled') state.inventory = inventoryResult.value;
 
   if (changesResult.status === 'fulfilled') {
-    setConnection('ok', 'Connected');
+    if (state.cachedAt) {
+      setConnection('bad', `Offline · cached ${relativeTime(new Date(state.cachedAt).toISOString())}`);
+    } else {
+      setConnection('ok', 'Connected');
+    }
   } else {
     setConnection('bad', 'Server unreachable');
   }

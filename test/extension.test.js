@@ -62,14 +62,20 @@ test('extension never scrapes the dealer site and uses only the watcher API', ()
   assert.match(popup, /chrome\.tabs\.create/);
 });
 
-test('options page exposes server URL and every event type', () => {
+test('options page exposes server URL, backup URL, and every event type', () => {
   const html = fs.readFileSync(path.join(root, 'options.html'), 'utf8');
   const js = fs.readFileSync(path.join(root, 'options.js'), 'utf8');
+  const settingsJs = fs.readFileSync(path.join(root, 'lib/settings.js'), 'utf8');
+  const apiJs = fs.readFileSync(path.join(root, 'lib/api.js'), 'utf8');
   assert.match(html, /id="serverUrl"/);
+  assert.match(html, /id="fallbackUrl"/);
   assert.match(html, /id="typeGrid"/);
   assert.match(js, /EVENT_TYPE_LABELS/);
   assert.match(js, /permissions\.request/);
   assert.match(js, /saveSettings/);
+  assert.match(settingsJs, /127\.0\.0\.1:4319/);
+  assert.match(settingsJs, /fallbackUrl/);
+  assert.match(apiJs, /fallbackUrl/);
 });
 
 test('popup external link click never marks seen; only explicit Seen / Mark all seen actions do', () => {

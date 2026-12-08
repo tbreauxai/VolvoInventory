@@ -2,6 +2,7 @@ import { api } from './lib/api.js';
 import {
   EVENT_TYPE_LABELS,
   getSettings,
+  normalizeOptionalUrl,
   normalizeServerUrl,
   originPattern,
   saveSettings,
@@ -41,7 +42,8 @@ function readForm() {
   }
   return {
     serverUrl: normalizeServerUrl($('serverUrl').value),
-    pollMinutes: Number($('pollMinutes').value) || 1,
+    fallbackUrl: normalizeOptionalUrl($('fallbackUrl').value),
+    pollMinutes: Number($('pollMinutes').value) || 5,
     notifications: $('notifications').checked,
     notifyTypes,
   };
@@ -60,7 +62,8 @@ async function ensureHostPermission(serverUrl) {
 async function init() {
   current = await getSettings();
   $('serverUrl').value = current.serverUrl;
-  $('pollMinutes').value = String(current.pollMinutes || 1);
+  $('fallbackUrl').value = current.fallbackUrl || '';
+  $('pollMinutes').value = String(current.pollMinutes || 5);
   $('notifications').checked = Boolean(current.notifications);
   renderTypes(current.notifyTypes || {});
 }
@@ -74,8 +77,13 @@ $('optionsForm').addEventListener('submit', (event) => {
         showStatus('Chrome did not grant access to that host, so the watcher cannot be reached. Allow the permission and save again.', 'bad');
         return;
       }
+      if (next.fallbackUrl && !(await ensureHostPermission(next.fallbackUrl))) {
+        showStatus('Chrome did not grant access to the backup host. Allow the permission and save again.', 'bad');
+        return;
+      }
       current = await saveSettings(next);
       $('serverUrl').value = current.serverUrl;
+      $('fallbackUrl').value = current.fallbackUrl || '';
       try {
         await chrome.runtime.sendMessage({ type: 'settings-changed' });
       } catch {
@@ -96,10 +104,17 @@ $('testBtn').addEventListener('click', () => {
         showStatus('Chrome permission for that host was not granted.', 'bad');
         return;
       }
-      const summary = await api('/api/seen', { serverUrl: settings.serverUrl });
+      let usedServer = settings.serverUrl;
+      const summary = await api('/api/seen', {
+        serverUrl: settings.serverUrl,
+        fallbackUrl: settings.fallbackUrl,
+        onServerUsed: (used) => {
+          usedServer = used;
+        },
+      });
       const poll = summary.poll;
       showStatus(
-        `Connected. ${summary.unseenCount} unseen change(s); latest sweep ${
+        `Connected via ${new URL(usedServer).host}. ${summary.unseenCount} unseen change(s); latest sweep ${
           poll ? `${poll.status} with ${poll.vehiclesSeen ?? 0} vehicles` : 'not run yet'
         }.`,
         'ok',

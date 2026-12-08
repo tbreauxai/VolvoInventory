@@ -1,6 +1,7 @@
 export const DEFAULT_SETTINGS = {
-  serverUrl: 'https://volvoinventory.pages.dev',
-  pollMinutes: 1,
+  serverUrl: 'http://127.0.0.1:4319',
+  fallbackUrl: 'https://volvoinventory.pages.dev',
+  pollMinutes: 5,
   notifications: true,
   notifyTypes: {
     NEW_LISTING: true,
@@ -35,6 +36,12 @@ export function normalizeServerUrl(value) {
   return `${url.protocol}//${url.host}`;
 }
 
+export function normalizeOptionalUrl(value) {
+  const text = String(value || '').trim();
+  if (!text) return '';
+  return normalizeServerUrl(text);
+}
+
 export function originPattern(serverUrl) {
   const url = new URL(normalizeServerUrl(serverUrl));
   // Chrome match patterns do not accept ports; an optional host pattern covers every port on the host.
@@ -59,6 +66,7 @@ export async function saveSettings(settings) {
     ...DEFAULT_SETTINGS,
     ...settings,
     serverUrl: normalizeServerUrl(settings.serverUrl),
+    fallbackUrl: normalizeOptionalUrl(settings.fallbackUrl ?? DEFAULT_SETTINGS.fallbackUrl),
     pollMinutes: Math.max(1, Number(settings.pollMinutes) || 1),
     notifications: Boolean(settings.notifications),
     notifyTypes: {

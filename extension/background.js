@@ -121,7 +121,7 @@ function shouldNotify(event, settings) {
   return true;
 }
 
-async function fetchChangesSince(serverUrl, since) {
+async function fetchChangesSince(serverUrl, fallbackUrl, since) {
   const pageSize = 500;
   const maxPages = 20;
   let cursor = since;
@@ -130,6 +130,7 @@ async function fetchChangesSince(serverUrl, since) {
   for (let page = 0; page < maxPages; page += 1) {
     const changes = await getChanges({
       serverUrl,
+      fallbackUrl,
       since: cursor,
       limit: pageSize,
       ascending: true,
@@ -146,9 +147,9 @@ async function fetchChangesSince(serverUrl, since) {
   return items;
 }
 
-async function maybeNotify(settings) {
+async function maybeNotify(settings, activeServerUrl) {
   const lastNotifiedId = Number(await getLocal('lastNotifiedId', 0)) || 0;
-  const items = await fetchChangesSince(settings.serverUrl, lastNotifiedId);
+  const items = await fetchChangesSince(settings.serverUrl, settings.fallbackUrl, lastNotifiedId);
   if (!items.length) return;
 
   // Items are ascending, so this is the newest event actually inspected. If a very
@@ -166,7 +167,7 @@ async function maybeNotify(settings) {
     const id = `giles-${event.id}`;
     const { title, message } = notificationFor(event);
     const url = event.url || event.payload?.url || null;
-    targets[id] = url ? { url, eventId: event.id } : { url: settings.serverUrl, eventId: event.id };
+    targets[id] = url ? { url, eventId: event.id } : { url: activeServerUrl, eventId: event.id };
     chrome.notifications.create(
       id,
       {
@@ -188,7 +189,7 @@ async function maybeNotify(settings) {
 
   if (eligible.length > individual.length) {
     const id = `giles-batch-${newestId}`;
-    targets[id] = { url: settings.serverUrl, eventId: newestId };
+    targets[id] = { url: activeServerUrl, eventId: newestId };
     chrome.notifications.create(id, {
       type: 'basic',
       iconUrl: 'icons/icon128.png',
@@ -208,9 +209,16 @@ async function refresh() {
   refreshing = true;
   try {
     const settings = await getSettings();
-    const summary = await getSummary({ serverUrl: settings.serverUrl });
+    let activeUrl = settings.serverUrl;
+    const summary = await getSummary({
+      serverUrl: settings.serverUrl,
+      fallbackUrl: settings.fallbackUrl,
+      onServerUsed: (used) => {
+        activeUrl = used;
+      },
+    });
     await setBadge({ count: summary.unseenCount || 0 });
-    await maybeNotify(settings);
+    await maybeNotify(settings, activeUrl);
     return { ok: true, unseenCount: summary.unseenCount || 0 };
   } catch (error) {
     await setBadge({ error: error.message });
@@ -226,7 +234,10 @@ chrome.runtime.onInstalled.addListener((details) => {
     if (details.reason === 'install') {
       try {
         const settings = await getSettings();
-        const summary = await getSummary({ serverUrl: settings.serverUrl });
+        const summary = await getSummary({
+          serverUrl: settings.serverUrl,
+          fallbackUrl: settings.fallbackUrl,
+        });
         await setLocal('lastNotifiedId', summary.latestEventId || 0);
       } catch {
         // The server may not be running yet; the first successful poll sets the baseline.

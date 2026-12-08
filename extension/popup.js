@@ -1,9 +1,9 @@
 import { getChanges, getSummary, markSeen } from './lib/api.js';
-import { getLocal, getSettings } from './lib/settings.js';
+import { getLocal, getSettings, setLocal } from './lib/settings.js';
 import { relativeTime, typeClass, typeLabel } from './lib/format.js';
 
 const $ = (id) => document.getElementById(id);
-const state = { settings: null, items: [], unseen: 0, loading: false };
+const state = { settings: null, activeServerUrl: null, items: [], unseen: 0, loading: false };
 
 function el(tag, props = {}, children = []) {
   const node = document.createElement(tag);
@@ -109,28 +109,63 @@ function render() {
   $('footNote').textContent = `Updates every ${state.settings?.pollMinutes || 1} min`;
 }
 
+async function saveCachedFeed() {
+  try {
+    await setLocal('cachedFeed', {
+      unseen: state.unseen,
+      items: state.items,
+      savedAt: new Date().toISOString(),
+      serverUrl: state.activeServerUrl || state.settings?.serverUrl || null,
+    });
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
 async function load() {
   if (state.loading) return;
   state.loading = true;
   setStatus('', 'Loading…');
   try {
     state.settings = await getSettings();
-    $('serverLabel').textContent = new URL(state.settings.serverUrl).host;
+    let usedServer = state.settings.serverUrl;
+    const onServerUsed = (used) => {
+      usedServer = used;
+    };
     const [summary, changes] = await Promise.all([
-      getSummary({ serverUrl: state.settings.serverUrl }),
-      getChanges({ serverUrl: state.settings.serverUrl, since: 0, limit: 30 }),
+      getSummary({ serverUrl: state.settings.serverUrl, fallbackUrl: state.settings.fallbackUrl, onServerUsed }),
+      getChanges({
+        serverUrl: state.settings.serverUrl,
+        fallbackUrl: state.settings.fallbackUrl,
+        since: 0,
+        limit: 30,
+        onServerUsed,
+      }),
     ]);
+    state.activeServerUrl = usedServer;
+    $('serverLabel').textContent = new URL(usedServer).host;
     state.unseen = summary.unseenCount || 0;
     state.items = changes.items || [];
     setStatus('ok', 'Connected');
     render();
+    await saveCachedFeed();
   } catch (error) {
-    setStatus('bad', 'Server unreachable');
-    $('errorBox').hidden = false;
-    $('errorText').textContent = error.message;
-    $('list').textContent = '';
-    $('empty').hidden = true;
-    $('markAllBtn').disabled = true;
+    const cached = await getLocal('cachedFeed', null);
+    if (cached && Array.isArray(cached.items)) {
+      state.unseen = cached.unseen || 0;
+      state.items = cached.items;
+      render();
+      setStatus('bad', `Offline · cached ${relativeTime(cached.savedAt)}`);
+      $('errorBox').hidden = false;
+      $('errorText').textContent = `${error.message} — showing cached feed.`;
+    } else {
+      setStatus('bad', 'Server unreachable');
+      $('errorBox').hidden = false;
+      $('errorText').textContent = error.message;
+      $('list').textContent = '';
+      $('empty').hidden = true;
+      $('markAllBtn').disabled = true;
+    }
     if (state.settings) $('serverLabel').textContent = new URL(state.settings.serverUrl).host;
   } finally {
     state.loading = false;
@@ -139,7 +174,11 @@ async function load() {
 
 async function markOneSeen(id) {
   try {
-    const result = await markSeen({ serverUrl: state.settings.serverUrl, ids: [id] });
+    const result = await markSeen({
+      serverUrl: state.settings.serverUrl,
+      fallbackUrl: state.settings.fallbackUrl,
+      ids: [id],
+    });
     const target = state.items.find((item) => item.id === id);
     if (target) target.seen = true;
     state.unseen =
@@ -147,6 +186,7 @@ async function markOneSeen(id) {
         ? result.unseenCount
         : Math.max(0, state.unseen - 1);
     render();
+    await saveCachedFeed();
   } catch (error) {
     setStatus('bad', error.message);
   }
@@ -154,10 +194,15 @@ async function markOneSeen(id) {
 
 async function markAll() {
   try {
-    await markSeen({ serverUrl: state.settings.serverUrl, all: true });
+    await markSeen({
+      serverUrl: state.settings.serverUrl,
+      fallbackUrl: state.settings.fallbackUrl,
+      all: true,
+    });
     state.unseen = 0;
     for (const item of state.items) item.seen = true;
     render();
+    await saveCachedFeed();
   } catch (error) {
     setStatus('bad', error.message);
   }
@@ -165,11 +210,16 @@ async function markAll() {
 
 async function dismissEvent(id) {
   try {
-    await markSeen({ serverUrl: state.settings.serverUrl, dismiss: [id] });
+    await markSeen({
+      serverUrl: state.settings.serverUrl,
+      fallbackUrl: state.settings.fallbackUrl,
+      dismiss: [id],
+    });
     const dismissed = state.items.find((item) => item.id === id);
     if (dismissed && !dismissed.seen) state.unseen = Math.max(0, state.unseen - 1);
     state.items = state.items.filter((item) => item.id !== id);
     render();
+    await saveCachedFeed();
   } catch (error) {
     setStatus('bad', error.message);
   }
@@ -246,7 +296,8 @@ $('markAllBtn').addEventListener('click', markAll);
 $('settingsBtn').addEventListener('click', () => chrome.runtime.openOptionsPage());
 $('errorOptionsBtn').addEventListener('click', () => chrome.runtime.openOptionsPage());
 $('dashboardBtn').addEventListener('click', () => {
-  if (state.settings) chrome.tabs.create({ url: state.settings.serverUrl });
+  const target = state.activeServerUrl || state.settings?.serverUrl;
+  if (target) chrome.tabs.create({ url: target });
 });
 
 getLocal('pullAllState', null).then(renderPullState);

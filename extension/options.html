@@ -23,9 +23,14 @@
       <form id="optionsForm" class="card">
         <h2>Connection</h2>
         <label class="field">
-          <span>Watcher service URL</span>
+          <span>Primary watcher URL (local-first)</span>
           <input id="serverUrl" type="url" required placeholder="http://127.0.0.1:4319" spellcheck="false" />
-          <small>Default <code>http://127.0.0.1:4319</code>. The service must be running; the extension never scrapes the dealer site itself.</small>
+          <small>Default <code>http://127.0.0.1:4319</code>. Uses local SQLite first (zero D1 reads) when <code>npm start</code> is running.</small>
+        </label>
+        <label class="field">
+          <span>Backup watcher URL (cloud fallback)</span>
+          <input id="fallbackUrl" type="url" placeholder="https://volvoinventory.pages.dev" spellcheck="false" />
+          <small>Default <code>https://volvoinventory.pages.dev</code>. Used automatically if the primary URL is unreachable or returns 500.</small>
         </label>
 
         <div class="row">
