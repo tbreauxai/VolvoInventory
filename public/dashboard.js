@@ -991,6 +991,13 @@ async function loadManagerView() {
   void loadManagerNotes();
 }
 
+function storeMetric(label, value) {
+  return el('div', { className: 'manager-primary-metric' }, [
+    el('span', { className: 'manager-primary-value', textContent: numberFmt.format(value) }),
+    el('span', { className: 'manager-primary-label', textContent: label }),
+  ]);
+}
+
 function renderManagerStoreComparison() {
   const container = $('managerStoreCompare');
   if (!container) return;
@@ -1019,29 +1026,33 @@ function renderManagerStoreComparison() {
     const preOwnedCount = inv.counts.preOwned ?? 0;
     const unknownCount = inv.counts.unknown ?? 0;
     const totalNewLoaner = newCount + loanerCount;
-    const totalActive = inv.counts.total ?? totalNewLoaner + preOwnedCount + unknownCount;
 
-    card.append(
-      el('div', { className: 'manager-primary-metric' }, [
-        el('span', { className: 'manager-primary-value', textContent: numberFmt.format(totalActive) }),
-        el('span', {
-          className: 'manager-primary-label',
-          textContent: `Total Active (${numberFmt.format(totalNewLoaner)} New + Loaners)`,
-        }),
-      ]),
-    );
+    // New + Loaners is the common basis. Pre-owned is separate, never added to that total.
+    const metrics = el('div', { className: 'manager-primary-metrics' }, [
+      storeMetric('New + Loaners', totalNewLoaner),
+    ]);
+    if (preOwnedCount > 0) metrics.append(storeMetric('Pre-Owned', preOwnedCount));
+    card.append(metrics);
 
     const breakdown = el('dl', { className: 'manager-breakdown' });
     for (const [label, value] of [
       ['New', newCount],
       ['Loaner', loanerCount],
-      ['Pre-Owned', preOwnedCount],
     ]) {
       breakdown.append(
         el('div', {}, [el('dt', { textContent: label }), el('dd', { textContent: numberFmt.format(value) })]),
       );
     }
     card.append(breakdown);
+
+    if (unknownCount > 0) {
+      card.append(
+        el('p', {
+          className: 'muted small',
+          textContent: `${numberFmt.format(unknownCount)} vehicle(s) have no published condition and are not in New + Loaners.`,
+        }),
+      );
+    }
 
     const updatedAt = storeLastSweepAt(def.id, inv);
     card.append(
