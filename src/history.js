@@ -670,9 +670,10 @@ export async function queryDailySummary(
       const lastPriceChangeByVin = new Map(lastPriceChanges.map((row) => [row.vin, row.last_at]));
       const dayEndMs = Date.parse(endIso);
       for (const r of preOwnedRows) {
-        const days = daysBetweenIso(lastPriceChangeByVin.get(r.vin), dayEndMs);
+        const lastAt = lastPriceChangeByVin.get(r.vin);
+        const days = daysBetweenIso(lastAt, dayEndMs);
         if (needsPriceReview({ group: r.group, daysSincePriceChange: days })) {
-          stalePreOwned.push({ ...r, daysSincePriceChange: days });
+          stalePreOwned.push({ ...r, lastPriceChangeAt: lastAt, daysSincePriceChange: days });
         }
       }
     }

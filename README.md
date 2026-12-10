@@ -584,6 +584,15 @@ npx wrangler d1 execute volvo-inventory --remote --file=cloudflare/migrations/00
 npx wrangler pages deploy --project-name volvo-inventory
 ```
 
+Two Pages projects serve this repo: `volvo-inventory` is the dashboard URL used in this README,
+and `volvoinventory` is the extension's cloud fallback. Deploy both after a dashboard change so
+they cannot drift:
+
+```bash
+npx wrangler pages deploy --project-name volvo-inventory --branch main
+npx wrangler pages deploy --project-name volvoinventory --branch main
+```
+
 3. After each sweep, copy the result up:
 
 ```bash

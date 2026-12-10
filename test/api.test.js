@@ -498,6 +498,7 @@ test('GET /api/daily flags only pre-owned units whose last price change was 6+ d
       'only the unit with a 9-day-old price change is due on Dec 10',
     );
     assert.equal(daily.stalePreOwned[0].daysSincePriceChange, 9);
+    assert.equal(daily.stalePreOwned[0].lastPriceChangeAt, '2026-12-01T18:00:00.000Z');
   } finally {
     await stop(context);
   }
