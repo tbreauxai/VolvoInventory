@@ -369,7 +369,9 @@ row carries `vin`, `mileage` and `price` (plus `priceText`, `year`/`make`/`model
 recorded: `firstPrice` (from the oldest retained snapshot), `priceChanges` (one entry per stored
 `PRICE_CHANGED` event with `at`/`old`/`new`/`delta`), `priceChangeCount`, `lastPriceDelta`,
 `lastPriceChangeAt`/`daysSincePriceChange`, `lastChangeAt`/`lastChangeType`/`daysSinceChange` for the
-most recent price, status or mileage change, and `daysOnLot` from the first sighting. New-condition vehicles are split by where they were
+most recent price, status or mileage change, and `daysOnLot` from the first sighting. `needsPriceReview`
+is true only for a pre-owned row whose last recorded price change is 6+ days old; days on the lot
+alone do not set it. New-condition vehicles are split by where they were
 listed: `new` means the new-inventory SRP showed it; `loaner` means it was new-condition but appeared
 only in all-inventory, which is what the dealer's loaner units look like. Pre-owned is unaffected by
 source:

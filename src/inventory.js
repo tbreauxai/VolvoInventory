@@ -216,6 +216,17 @@ function daysSince(iso, nowMs) {
   return Math.max(0, Math.floor((nowMs - timestamp) / 86_400_000));
 }
 
+export const PRICE_REVIEW_DAYS = 6;
+
+// A pre-owned unit is due for a price review only when a recorded price change is 6+ days
+// old. Days on the lot do not count: a unit with no price change on record has no
+// adjustment date to review.
+export function needsPriceReview(row, { minDays = PRICE_REVIEW_DAYS } = {}) {
+  if (!row || row.group !== 'pre-owned') return false;
+  const days = row.daysSincePriceChange;
+  return Number.isFinite(days) && days >= minDays;
+}
+
 function changeIndex(db) {
   const byVin = new Map();
   for (const event of db.inventoryChangeEvents()) {
@@ -258,6 +269,9 @@ export function inventoryRow(
   const lastPriceChange = priceChanges.length ? priceChanges[priceChanges.length - 1] : null;
   const lastDiscountChange = discountChanges.length ? discountChanges[discountChanges.length - 1] : null;
 
+  const group = classifyCondition(record, { newSourceIds });
+  const daysSincePriceChange = daysSince(lastPriceChange?.at, nowMs);
+
   const price = numberOrNull(record.price);
   const msrp = numberOrNull(record.msrp);
   const savings = numberOrNull(record.savings);
@@ -269,7 +283,7 @@ export function inventoryRow(
 
   return {
     vin: vehicle.vin,
-    group: classifyCondition(record, { newSourceIds }),
+    group,
     condition: stringOrNull(record.condition),
     year: numberOrNull(record.year),
     make: stringOrNull(record.make),
@@ -297,7 +311,8 @@ export function inventoryRow(
     priceChanges,
     priceChangeCount: priceChanges.length,
     lastPriceChangeAt: lastPriceChange?.at ?? null,
-    daysSincePriceChange: daysSince(lastPriceChange?.at, nowMs),
+    daysSincePriceChange,
+    needsPriceReview: needsPriceReview({ group, daysSincePriceChange }),
     lastPriceDelta: lastPriceChange?.delta ?? null,
     discountChanges,
     discountChangeCount: discountChanges.length,

@@ -970,17 +970,13 @@ async function loadManagerView() {
     })
     .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
 
-  // 6-Day Stale Pre-Owned (Giles): preOwned rows with daysSincePriceChange >= 6,
-  // or daysSincePriceChange == null and daysOnLot >= 6. Sort descending by stale days.
+  // Price review (Giles): the API flags a pre-owned row when its last recorded price change
+  // is 6+ days old. Time on the lot is not used.
   const stalePreOwned = [];
   if (gilesInventory?.preOwned) {
     for (const row of gilesInventory.preOwned) {
-      const daysSincePriceChange = row.daysSincePriceChange;
-      const daysOnLot = row.daysOnLot ?? 0;
-      if (daysSincePriceChange != null && daysSincePriceChange >= 6) {
-        stalePreOwned.push({ ...row, staleDays: daysSincePriceChange });
-      } else if (daysSincePriceChange == null && daysOnLot >= 6) {
-        stalePreOwned.push({ ...row, staleDays: daysOnLot });
+      if (row.needsPriceReview) {
+        stalePreOwned.push({ ...row, staleDays: row.daysSincePriceChange });
       }
     }
     stalePreOwned.sort((a, b) => (b.staleDays ?? 0) - (a.staleDays ?? 0));
@@ -1534,14 +1530,14 @@ function renderManagerView(priceChanges, stalePreOwned) {
     priceTable.append(tbody);
   }
 
-  // --- 6-Day Stale Pre-Owned table ---
+  // --- Pre-owned price review table ---
   staleTable.textContent = '';
   if (stalePreOwned.length === 0) {
     staleEmpty.hidden = false;
   } else {
     staleEmpty.hidden = true;
     const head = el('tr');
-    for (const label of ['Vehicle', 'Stock #', 'VIN', 'Current Price', 'Days since change', 'Days on lot', 'VDP']) {
+    for (const label of ['Vehicle', 'Stock #', 'VIN', 'Current Price', 'Days since price change', 'Days tracked', 'VDP']) {
       head.append(el('th', { textContent: label }));
     }
     const thead = el('thead');
@@ -2643,7 +2639,7 @@ async function loadDailyView() {
       `Sold: ${sold.length}`,
       `Price Changes: ${allPriceChanges.length}`,
     ];
-    if (siteId === 'giles') summaryParts.push(`Stale Pre-Owned (6+d): ${stale.length}`);
+    if (siteId === 'giles') summaryParts.push(`Pre-Owned, Last Price Change 6+d Ago: ${stale.length}`);
 
     container.append(
       el('div', { className: 'manager-block' }, [

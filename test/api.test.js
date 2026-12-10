@@ -354,118 +354,150 @@ test('GET /api/changes?site=giles&type=PRICE_CHANGED returns fields required by 
   }
 });
 
-test('GET /api/inventory?site=giles returns fields required by Manager view for pre-owned stale detection', async () => {
+test('GET /api/inventory?site=giles flags price review only when the last recorded price change is 6+ days old', async () => {
   const context = await startServer();
   try {
-    // Insert vehicles directly into the database to simulate inventory
     const db = context.db;
+    const daysAgo = (days) => new Date(Date.now() - days * 86_400_000).toISOString();
+    const record = (vin, stock, title) => ({
+      vin,
+      condition: 'Pre-Owned',
+      year: 2022,
+      make: 'Volvo',
+      model: 'XC40',
+      trim: 'T5',
+      title,
+      stock,
+      price: 31000,
+      priceText: '$31,000',
+      status: 'On The Lot',
+      detailUrl: `https://www.gilesvolvocars.com/used/Volvo/${vin}.htm`,
+    });
+    const pollId = db.startPoll({ trigger: 'test', startedAt: daysAgo(10) });
 
-    // Insert a pre-owned vehicle with daysSincePriceChange >= 6
-    db.insertEvent({
+    // Changed 7 days ago: needs review.
+    db.upsertSighting({
       vin: 'YV4M22RJ6V1598200',
-      type: 'NEW_LISTING',
-      priority: 80,
-      message: 'New listing: 2022 Volvo XC40 T5',
-      payload: {
-        title: '2022 Volvo XC40 T5',
-        price: 31000,
-        priceText: '$31,000',
-        stock: '55710',
-        year: 2022,
-        make: 'Volvo',
-        model: 'XC40',
-        trim: 'T5',
-        condition: 'Pre-Owned',
-        status: 'In Stock',
-        detailUrl: 'https://www.gilesvolvocars.com/used/Volvo/YV4M22RJ6V1598200.htm',
-      },
+      record: record('YV4M22RJ6V1598200', '55710', '2022 Volvo XC40 T5'),
+      now: daysAgo(10),
+      pollId,
+    });
+    db.insertEvent({
+      pollId,
+      vin: 'YV4M22RJ6V1598200',
+      type: 'PRICE_CHANGED',
+      createdAt: daysAgo(7),
+      priority: 70,
+      message: 'Price drop $1,000: $32,000 → $31,000',
+      payload: { price: { old: 32000, new: 31000, delta: -1000 } },
     });
 
-    // Insert a pre-owned vehicle with daysSincePriceChange == null but daysOnLot >= 6
-    db.insertEvent({
+    // Changed 2 days ago: not due yet.
+    db.upsertSighting({
       vin: 'YV4M22RJ6V1598201',
-      type: 'NEW_LISTING',
-      priority: 80,
-      message: 'New listing: 2023 Volvo S60 B5',
-      payload: {
-        title: '2023 Volvo S60 B5',
-        price: 38000,
-        priceText: '$38,000',
-        stock: '55711',
-        year: 2023,
-        make: 'Volvo',
-        model: 'S60',
-        trim: 'B5',
-        condition: 'Pre-Owned',
-        status: 'In Stock',
-        detailUrl: 'https://www.gilesvolvocars.com/used/Volvo/YV4M22RJ6V1598201.htm',
-      },
+      record: record('YV4M22RJ6V1598201', '55711', '2023 Volvo S60 B5'),
+      now: daysAgo(10),
+      pollId,
     });
-
-    // Insert a new vehicle (should not appear in preOwned)
     db.insertEvent({
-      vin: 'YV4M22RJ6V1598202',
-      type: 'NEW_LISTING',
-      priority: 80,
-      message: 'New listing: 2027 Volvo XC60 B5 Core',
-      payload: {
-        title: '2027 Volvo XC60 B5 Core',
-        price: 51994,
-        priceText: '$51,994',
-        stock: '55712',
-        year: 2027,
-        make: 'Volvo',
-        model: 'XC60',
-        trim: 'B5 Core',
-        condition: 'New',
-        status: 'In Stock',
-        detailUrl: 'https://www.gilesvolvocars.com/new/Volvo/YV4M22RJ6V1598202.htm',
-      },
+      pollId,
+      vin: 'YV4M22RJ6V1598201',
+      type: 'PRICE_CHANGED',
+      createdAt: daysAgo(2),
+      priority: 70,
+      message: 'Price drop $1,000: $32,000 → $31,000',
+      payload: { price: { old: 32000, new: 31000, delta: -1000 } },
     });
 
-    // Note: The inventory endpoint builds from the database state.
-    // We need to simulate a poll with snapshots to get proper inventory grouping.
-    // For this smoke test, we verify the endpoint returns the expected structure.
+    // On the lot 10 days with no recorded price change: not enough evidence to flag.
+    db.upsertSighting({
+      vin: 'YV4M22RJ6V1598202',
+      record: record('YV4M22RJ6V1598202', '55712', '2027 Volvo XC60 B5 Core'),
+      now: daysAgo(10),
+      pollId,
+    });
 
     const response = await fetch(`${context.base}/api/inventory?site=giles`);
     assert.equal(response.status, 200);
     const body = await response.json();
+    assert.equal(body.counts.preOwned, 3);
 
-    // Verify required top-level structure
-    assert.ok(body.ok === true, 'body.ok should be true');
-    assert.ok(body.counts != null, 'body.counts should be present');
-    assert.ok(typeof body.counts.total === 'number', 'body.counts.total should be a number');
-    assert.ok(typeof body.counts.new === 'number', 'body.counts.new should be a number');
-    assert.ok(typeof body.counts.loaner === 'number', 'body.counts.loaner should be a number');
-    assert.ok(typeof body.counts.preOwned === 'number', 'body.counts.preOwned should be a number');
+    const byStock = new Map(body.preOwned.map((vehicle) => [vehicle.stock, vehicle]));
+    const oldChange = byStock.get('55710');
+    assert.equal(oldChange.needsPriceReview, true, 'a 7-day-old price change should need review');
+    assert.equal(oldChange.daysSincePriceChange, 7);
+    assert.equal(oldChange.daysOnLot, 10);
+    assert.equal(oldChange.vin, 'YV4M22RJ6V1598200');
+    assert.equal(oldChange.price, 31000);
+    assert.equal(oldChange.priceText, '$31,000');
+    assert.equal(oldChange.condition, 'Pre-Owned');
+    assert.ok(oldChange.detailUrl.endsWith('/YV4M22RJ6V1598200.htm'));
 
-    // Verify preOwned array exists and has expected fields for Manager view
-    assert.ok(Array.isArray(body.preOwned), 'body.preOwned should be an array');
+    const recentChange = byStock.get('55711');
+    assert.equal(recentChange.needsPriceReview, false, 'a 2-day-old price change should not need review');
+    assert.equal(recentChange.daysSincePriceChange, 2);
 
-    for (const vehicle of body.preOwned) {
-      assert.ok(vehicle.vin != null, 'vehicle.vin should be present');
-      assert.ok(vehicle.title != null, 'vehicle.title should be present');
-      assert.ok(vehicle.price != null, 'vehicle.price should be present');
-      assert.ok(vehicle.priceText != null, 'vehicle.priceText should be present');
-      assert.ok(vehicle.stock != null, 'vehicle.stock should be present');
-      assert.ok(vehicle.year != null, 'vehicle.year should be present');
-      assert.ok(vehicle.make != null, 'vehicle.make should be present');
-      assert.ok(vehicle.model != null, 'vehicle.model should be present');
-      assert.ok(vehicle.trim != null, 'vehicle.trim should be present');
-      assert.ok(vehicle.condition === 'Pre-Owned', 'vehicle.condition should be Pre-Owned');
-      assert.ok(vehicle.detailUrl != null, 'vehicle.detailUrl should be present for VDP link');
-      // Fields used for stale detection
-      assert.ok(
-        vehicle.daysSincePriceChange != null || vehicle.daysOnLot != null,
-        'vehicle should have daysSincePriceChange or daysOnLot for stale detection',
-      );
-      if (vehicle.daysSincePriceChange != null) {
-        assert.ok(typeof vehicle.daysSincePriceChange === 'number', 'daysSincePriceChange should be a number');
-      }
-      if (vehicle.daysOnLot != null) {
-        assert.ok(typeof vehicle.daysOnLot === 'number', 'daysOnLot should be a number');
-      }
+    const noChange = byStock.get('55712');
+    assert.equal(noChange.needsPriceReview, false, 'days on the lot alone must not flag a review');
+    assert.equal(noChange.daysSincePriceChange, null);
+    assert.equal(noChange.daysOnLot, 10);
+  } finally {
+    await stop(context);
+  }
+});
+
+test('GET /api/daily flags only pre-owned units whose last price change was 6+ days before that day', async () => {
+  const context = await startServer();
+  try {
+    const db = context.db;
+    const record = (vin, stock, title) => ({
+      vin,
+      condition: 'Used',
+      year: 2022,
+      make: 'Volvo',
+      model: 'XC40',
+      trim: 'T5',
+      title,
+      stock,
+      price: 31000,
+      priceText: '$31,000',
+      status: 'On The Lot',
+    });
+    const pollId = db.startPoll({ trigger: 'test', startedAt: '2026-11-01T12:00:00.000Z' });
+    for (const [vin, stock, title] of [
+      ['YV4M22RJ6V1598300', '55710', '2022 Volvo XC40 T5'],
+      ['YV4M22RJ6V1598301', '55711', '2023 Volvo S60 B5'],
+      ['YV4M22RJ6V1598302', '55712', '2024 Volvo V60 B5'],
+    ]) {
+      db.upsertSighting({ vin, record: record(vin, stock, title), now: '2026-11-01T12:00:00.000Z', pollId });
     }
+    db.insertEvent({
+      pollId,
+      vin: 'YV4M22RJ6V1598300',
+      type: 'PRICE_CHANGED',
+      createdAt: '2026-12-01T18:00:00.000Z',
+      priority: 70,
+      message: 'Price drop $1,000: $32,000 → $31,000',
+      payload: { price: { old: 32000, new: 31000, delta: -1000 } },
+    });
+    db.insertEvent({
+      pollId,
+      vin: 'YV4M22RJ6V1598301',
+      type: 'PRICE_CHANGED',
+      createdAt: '2026-12-09T18:00:00.000Z',
+      priority: 70,
+      message: 'Price drop $1,000: $32,000 → $31,000',
+      payload: { price: { old: 32000, new: 31000, delta: -1000 } },
+    });
+
+    const daily = await (await fetch(`${context.base}/api/daily?date=2026-12-10`)).json();
+    assert.equal(daily.ok, true);
+    assert.deepEqual(
+      daily.stalePreOwned.map((row) => row.stock),
+      ['55710'],
+      'only the unit with a 9-day-old price change is due on Dec 10',
+    );
+    assert.equal(daily.stalePreOwned[0].daysSincePriceChange, 9);
   } finally {
     await stop(context);
   }

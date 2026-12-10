@@ -1,4 +1,4 @@
-import { computeTrimmedMedianDiscount, inventoryRow } from './inventory.js';
+import { computeTrimmedMedianDiscount, inventoryRow, needsPriceReview } from './inventory.js';
 import { localDayKey, localDayRangeUtc } from './util.js';
 
 function parseJson(raw, fallback) {
@@ -573,6 +573,12 @@ async function loadInventoryRowsAsOfDate(
   return { source: 'reconstructed', rows };
 }
 
+function daysBetweenIso(startIso, endMs) {
+  const startMs = Date.parse(startIso);
+  if (!Number.isFinite(startMs) || !Number.isFinite(endMs)) return null;
+  return Math.max(0, Math.floor((endMs - startMs) / 86_400_000));
+}
+
 export async function queryDailySummary(
   db,
   { date, sites = [{ id: 'giles', shortLabel: 'Giles', allowanceDeduction: 0 }], hasSiteColumn = true } = {},
@@ -648,8 +654,26 @@ export async function queryDailySummary(
     }
 
     if (site.id === 'giles') {
+      // Price review follows the last recorded price change, not the first sighting. A used
+      // unit is only flagged when its PRICE_CHANGED event is actually 6+ days old on this day.
+      const lastPriceChanges = await dbAll(
+        db,
+        hasSiteColumn
+          ? `SELECT vin, MAX(created_at) AS last_at FROM events
+             WHERE site_id = ? AND type = 'PRICE_CHANGED' AND created_at <= ?
+             GROUP BY vin`
+          : `SELECT vin, MAX(created_at) AS last_at FROM events
+             WHERE type = 'PRICE_CHANGED' AND created_at <= ?
+             GROUP BY vin`,
+        hasSiteColumn ? [site.id, endIso] : [endIso],
+      );
+      const lastPriceChangeByVin = new Map(lastPriceChanges.map((row) => [row.vin, row.last_at]));
+      const dayEndMs = Date.parse(endIso);
       for (const r of preOwnedRows) {
-        if ((r.daysOnLot ?? 0) >= 6) stalePreOwned.push(r);
+        const days = daysBetweenIso(lastPriceChangeByVin.get(r.vin), dayEndMs);
+        if (needsPriceReview({ group: r.group, daysSincePriceChange: days })) {
+          stalePreOwned.push({ ...r, daysSincePriceChange: days });
+        }
       }
     }
   }
