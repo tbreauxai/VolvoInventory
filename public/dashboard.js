@@ -27,6 +27,9 @@ const state = {
   searchQuery: '',
   loading: false,
   error: null,
+  cacheUsedAt: null,
+  lastApiError: null,
+  pollVersion: null,
   sites: [],
   siteId: 'giles',
   view: 'manager',
@@ -59,6 +62,14 @@ function withSite(path) {
 }
 
 const $ = (id) => document.getElementById(id);
+const IS_LOCAL_HOST = /^(127\.0\.0\.1|localhost|\[::1\])$/i.test(window.location.hostname);
+const FALLBACK_SITES = IS_LOCAL_HOST
+  ? [{ id: 'giles', label: 'Giles Volvo Cars', shortLabel: 'Giles', role: 'home', method: 'crawl', status: 'live' }]
+  : [
+      { id: 'giles', label: 'Giles Volvo Cars Lafayette', shortLabel: 'Giles', role: 'home', method: 'crawl', status: 'live' },
+      { id: 'baton-rouge', label: 'Volvo Cars Baton Rouge', shortLabel: 'Baton Rouge', role: 'competitor', method: 'capture', status: 'blocked' },
+      { id: 'bergeron', label: 'Bergeron Volvo Cars', shortLabel: 'Bergeron', role: 'competitor', method: 'capture', status: 'blocked' },
+    ];
 
 function vehicleRouteUrl(siteId, vin, stock = null) {
   const site = encodeURIComponent(siteId || state.siteId || 'giles');
@@ -224,19 +235,19 @@ async function api(path, options = {}) {
       throw new Error(message);
     }
     const data = await response.json();
-    if (isGet) {
-      state.cachedAt = null;
-      void saveApiCache(path, data);
-    }
+    if (isGet) void saveApiCache(path, data);
     return data;
   } catch (error) {
     if (isGet) {
       const cached = await readApiCache(path);
       if (cached) {
-        state.cachedAt = cached.savedAt || Date.now();
+        const savedAt = cached.savedAt || Date.now();
+        state.cacheUsedAt = state.cacheUsedAt ? Math.min(state.cacheUsedAt, savedAt) : savedAt;
+        state.lastApiError = state.lastApiError || error.message;
         return cached.data;
       }
     }
+    state.lastApiError = state.lastApiError || error.message;
     throw error;
   }
 }
@@ -245,6 +256,16 @@ function setConnection(kind, text) {
   const dot = $('connectionDot');
   dot.className = `dot ${kind === 'ok' ? 'ok' : kind === 'bad' ? 'bad' : ''}`;
   $('connectionText').textContent = text;
+}
+
+function updateConnection(failures = []) {
+  if (state.cacheUsedAt) {
+    setConnection('bad', `Saved copy · ${relativeTime(new Date(state.cacheUsedAt).toISOString())}`);
+  } else if (failures.length || state.lastApiError) {
+    setConnection('bad', 'Server unavailable');
+  } else {
+    setConnection('ok', 'Connected');
+  }
 }
 
 function metaFor(type) {
@@ -257,6 +278,40 @@ function itemTitle(item) {
   return metaFor(item.type).label;
 }
 
+function describeApiError(message) {
+  if (/daily row read limit/i.test(message)) {
+    return 'The free cloud database has used all its reads for today. The limit resets at 00:00 UTC. Stored data is not lost.';
+  }
+  return message;
+}
+
+function renderDataWarning() {
+  const banner = $('dataWarning');
+  if (!banner) return;
+  if (!state.cacheUsedAt && !state.lastApiError) {
+    banner.hidden = true;
+    banner.textContent = '';
+    return;
+  }
+
+  const parts = [];
+  if (state.cacheUsedAt) {
+    const savedIso = new Date(state.cacheUsedAt).toISOString();
+    const where = IS_LOCAL_HOST ? 'local watcher service' : 'shared cloud database';
+    const otherComputer = IS_LOCAL_HOST ? '' : ' Changes from another computer are not shown here yet.';
+    parts.push(
+      `Live data is not available. This page shows a saved copy from ${fullTime(savedIso)} (${relativeTime(savedIso)}). The ${where} did not respond, so this page is out of date.${otherComputer}`,
+    );
+  } else {
+    parts.push(
+      `Live data is not available. The ${IS_LOCAL_HOST ? 'local watcher service' : 'shared cloud database'} did not respond.`,
+    );
+  }
+  if (state.lastApiError) parts.push(`Server said: ${describeApiError(state.lastApiError)}`);
+  banner.textContent = parts.join(' ');
+  banner.hidden = false;
+}
+
 function renderSummary() {
   const health = state.health;
   const poll = health?.poll;
@@ -267,10 +322,11 @@ function renderSummary() {
 
   if (poll) {
     const stamp = poll.finishedAt || poll.startedAt;
+    const prefix = state.cacheUsedAt ? 'Saved copy · ' : '';
     $('lastSweep').textContent =
       poll.status === 'running'
-        ? `Sweep started ${relativeTime(poll.startedAt)} · in progress`
-        : `Last sweep ${relativeTime(stamp)} · ${numberFmt.format(
+        ? `${prefix}Sweep started ${relativeTime(poll.startedAt)} · in progress`
+        : `${prefix}Last sweep ${relativeTime(stamp)} · ${numberFmt.format(
             poll.vehiclesSeen ?? 0,
           )} vehicles · ${poll.status}${poll.error ? ` · ${poll.error}` : ''}`;
   } else {
@@ -917,12 +973,11 @@ function resolveDefaultManagerYear(stores) {
 }
 
 function storeLastSweepAt(siteId, inventory) {
-  const site = state.sites.find((item) => item.id === siteId);
-  const pollTime = site?.poll?.finishedAt || site?.poll?.startedAt;
-  if (pollTime) return pollTime;
+  // The site list can be fetched only rarely, so the newest sighting in the inventory is the
+  // reliable timestamp. Fall back to the poll only when the store has no rows to read.
   let latestMs = 0;
   let latestIso = null;
-  for (const group of [inventory?.new, inventory?.loaner, inventory?.preOwned]) {
+  for (const group of [inventory?.new, inventory?.loaner, inventory?.preOwned, inventory?.unknown]) {
     if (!Array.isArray(group)) continue;
     for (const row of group) {
       if (!row.lastSeenAt) continue;
@@ -933,16 +988,25 @@ function storeLastSweepAt(siteId, inventory) {
       }
     }
   }
-  return latestIso || inventory?.generatedAt || null;
+  if (latestIso) return latestIso;
+  const site = state.sites.find((item) => item.id === siteId);
+  return site?.poll?.finishedAt || site?.poll?.startedAt || inventory?.generatedAt || null;
 }
 
-async function loadManagerView() {
+async function loadManagerView({ gilesInventory: preloadedGiles = null } = {}) {
   const [gilesResult, brResult, bergeronResult, changesResult] = await Promise.allSettled([
-    api('/api/inventory?site=giles'),
+    preloadedGiles ? Promise.resolve(preloadedGiles) : api('/api/inventory?site=giles'),
     api('/api/inventory?site=baton-rouge'),
     api('/api/inventory?site=bergeron'),
     api('/api/changes?site=giles&types=PRICE_CHANGED&limit=200'),
   ]);
+  const managerFailures = [gilesResult, brResult, bergeronResult, changesResult].filter(
+    (result) => result.status === 'rejected',
+  );
+  if (managerFailures.length && !state.lastApiError) {
+    state.lastApiError = managerFailures[0].reason?.message || 'The server did not respond';
+  }
+  updateConnection(managerFailures);
 
   const gilesInventory = gilesResult.status === 'fulfilled' ? gilesResult.value : null;
   state.managerStores = {
@@ -988,6 +1052,11 @@ async function loadManagerView() {
   renderManagerMedians();
   renderManagerPriceDiff();
   renderManagerView(recentChanges, stalePreOwned);
+  if (preloadedGiles) {
+    state.inventory = preloadedGiles;
+    renderSearch();
+  }
+  renderDataWarning();
   void loadManagerNotes();
 }
 
@@ -1864,17 +1933,8 @@ async function loadSites() {
   }
 
   if (!state.sites.length) {
-    state.sites = [
-      {
-        id: 'giles',
-        label: 'Giles Volvo Cars',
-        shortLabel: 'Giles',
-        role: 'home',
-        method: 'crawl',
-        status: 'live',
-      },
-    ];
-    state.siteId = 'giles';
+    state.sites = FALLBACK_SITES.map((site) => ({ ...site }));
+    if (!state.sites.some((site) => site.id === state.siteId)) state.siteId = state.sites[0].id;
     return;
   }
 
@@ -1891,6 +1951,7 @@ async function loadSites() {
 }
 
 function renderAll() {
+  renderDataWarning();
   renderViewTabs();
   renderStoreSubtabs();
   renderSiteTabs();
@@ -1925,10 +1986,40 @@ function renderAll() {
   for (const panel of storePanels) panel.hidden = !(inStore && tab === 'overview');
 }
 
-async function load({ quiet = false } = {}) {
+async function readPollVersion() {
+  try {
+    const response = await fetch('/api/version', { cache: 'no-store' });
+    if (!response.ok) return null;
+    const body = await response.json();
+    return body?.polls ? JSON.stringify(body.polls) : null;
+  } catch {
+    return null;
+  }
+}
+
+async function autoRefresh() {
+  if (document.prerendering || document.hidden || state.loading) return;
+  const version = await readPollVersion();
+  if (
+    version &&
+    version === state.pollVersion &&
+    state.inventory &&
+    !state.cacheUsedAt &&
+    !state.lastApiError
+  ) {
+    $('footerClock').textContent = new Date().toLocaleString();
+    return;
+  }
+  await load({ quiet: true, version });
+}
+
+async function load({ quiet = false, version } = {}) {
   if (state.loading) return;
   state.loading = true;
+  state.cacheUsedAt = null;
+  state.lastApiError = null;
   if (!quiet) setConnection('loading', 'Loading…');
+  const versionAtStart = version === undefined ? await readPollVersion() : version;
 
   const invPath = state.inventoryDate
     ? withSite(`/api/inventory?date=${encodeURIComponent(state.inventoryDate)}`)
@@ -1940,14 +2031,21 @@ async function load({ quiet = false } = {}) {
       : withSite('/api/inventory.csv');
   }
 
-  const [changesResult, healthResult, inventoryResult, mpResult] = await Promise.allSettled([
-    api(withSite('/api/changes?limit=150')),
-    api(withSite('/api/health')),
-    api(invPath),
-    api(withSite('/api/marketplace')),
-  ]);
+  const sitesRequest = IS_LOCAL_HOST ? Promise.resolve(null) : api('/api/sites');
+  const [changesResult, healthResult, inventoryResult, mpResult, sitesResult] =
+    await Promise.allSettled([
+      api(withSite('/api/changes?limit=150')),
+      api(withSite('/api/health')),
+      api(invPath),
+      api(withSite('/api/marketplace')),
+      sitesRequest,
+    ]);
   if (mpResult.status === 'fulfilled') {
-    state.marketplaceByVin = new Map((mpResult.value.items || []).map((item) => [item.vin, item]));
+    state.marketplaceByVin = new Map((mpResult.value?.items || []).map((item) => [item.vin, item]));
+  }
+  if (sitesResult.status === 'fulfilled' && sitesResult.value?.sites?.length) {
+    state.sites = sitesResult.value.sites;
+    if (!state.sites.some((site) => site.id === state.siteId)) state.siteId = state.sites[0].id;
   }
 
   if (changesResult.status === 'fulfilled') {
@@ -1961,20 +2059,22 @@ async function load({ quiet = false } = {}) {
   if (healthResult.status === 'fulfilled') state.health = healthResult.value;
   if (inventoryResult.status === 'fulfilled') state.inventory = inventoryResult.value;
 
-  if (changesResult.status === 'fulfilled') {
-    if (state.cachedAt) {
-      setConnection('bad', `Offline · cached ${relativeTime(new Date(state.cachedAt).toISOString())}`);
-    } else {
-      setConnection('ok', 'Connected');
-    }
-  } else {
-    setConnection('bad', 'Server unreachable');
+  const failures = [changesResult, healthResult, inventoryResult, mpResult, sitesResult].filter(
+    (result) => result.status === 'rejected',
+  );
+  if (failures.length && !state.lastApiError) {
+    state.lastApiError = failures[0].reason?.message || 'The server did not respond';
   }
+  updateConnection(failures);
+  state.pollVersion = failures.length ? null : versionAtStart;
 
   state.loading = false;
   renderAll();
   if (state.view === 'manager') {
-    await loadManagerView();
+    await loadManagerView({
+      gilesInventory:
+        !state.inventoryDate && state.siteId === 'giles' ? state.inventory : null,
+    });
   }
 }
 
@@ -2824,7 +2924,7 @@ $('soldLogNext')?.addEventListener('click', () => {
 });
 
 document.addEventListener('visibilitychange', () => {
-  if (!document.hidden) load({ quiet: true });
+  if (!document.hidden) void autoRefresh();
 });
 
 window.addEventListener('message', (event) => {
@@ -2966,6 +3066,9 @@ window.addEventListener('pageshow', (event) => {
   void load();
 });
 
+// D1's free tier bills row reads, and one full dashboard load reads the inventory and its
+// change events. Every minute, ask for the cheap poll version first; read the full data only
+// when a store has a new poll. Hidden tabs do not poll.
 setInterval(() => {
-  if (!document.prerendering) void load({ quiet: true });
-}, 20_000);
+  void autoRefresh();
+}, 60_000);

@@ -16,6 +16,7 @@ import { onRequest as inventoryCsvRoute } from '../functions/api/inventory.csv.j
 import { onRequest as changesRoute } from '../functions/api/changes.js';
 import { onRequest as healthRoute } from '../functions/api/health.js';
 import { onRequest as sitesRoute } from '../functions/api/sites.js';
+import { onRequest as versionRoute } from '../functions/api/version.js';
 import { onRequest as seenRoute } from '../functions/api/seen.js';
 import { onRequest as sweepRoute } from '../functions/api/sweep.js';
 import { onRequest as captureRoute } from '../functions/api/capture.js';
@@ -478,6 +479,14 @@ test('GET /api/health reports the last poll and D1 counts', async () => {
     assert.equal(body.stats.events, 2);
     assert.equal(body.scheduler, null);
     assert.equal(body.rawPages.length, 0);
+
+    const version = await versionRoute({
+      request: new Request('https://dash.test/api/version'),
+      env: fixture.env,
+    });
+    const versionBody = await version.json();
+    assert.equal(version.status, 200);
+    assert.equal(versionBody.polls.giles, body.poll.id);
   } finally {
     fixture.cleanup();
   }

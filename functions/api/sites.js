@@ -7,12 +7,11 @@ export async function onRequestGet({ env }) {
   const sites = [];
 
   for (const site of SITES) {
-    const [vehicleRow, eventRow, unseenRow, pollRow] = await Promise.all([
+    const [vehicleRow, unseenRow, pollRow] = await Promise.all([
       db
         .prepare('SELECT COUNT(*) AS count FROM vehicles WHERE site_id = ? AND removed_at IS NULL')
         .bind(site.id)
         .first(),
-      db.prepare('SELECT COUNT(*) AS count FROM events WHERE site_id = ?').bind(site.id).first(),
       db
         .prepare(
           'SELECT COUNT(*) AS count FROM events WHERE site_id = ? AND seen_at IS NULL AND dismissed_at IS NULL',
@@ -26,7 +25,6 @@ export async function onRequestGet({ env }) {
       ...site,
       stats: {
         vehicles: vehicleRow ? Number(vehicleRow.count) : 0,
-        events: eventRow ? Number(eventRow.count) : 0,
         unseen: unseenRow ? Number(unseenRow.count) : 0,
       },
       poll: normalizePoll(pollRow),

@@ -8,6 +8,7 @@
     "http://127.0.0.1/*",
     "http://localhost/*",
     "https://volvoinventory.pages.dev/*",
+    "https://volvo-inventory.pages.dev/*",
     "https://www.bergeronvolvocars.com/*",
     "https://www.volvocarsbatonrouge.com/*"
   ],
@@ -20,6 +21,7 @@
     {
       "matches": [
         "https://volvoinventory.pages.dev/*",
+        "https://volvo-inventory.pages.dev/*",
         "http://127.0.0.1/*",
         "http://localhost/*"
       ],

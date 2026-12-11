@@ -75,6 +75,19 @@ button { font: inherit; }
 .wrap { max-width: 1120px; margin: 0 auto; padding: 28px; display: grid; gap: 22px; }
 .wrap > *, .grid > *, .inventory-groups > *, .hero > *, .search-panel > *, .panel > *, .manager-panel > *, .manager-sections > *, .manager-block > *, .history-panel > * { min-width: 0; }
 
+.data-warning {
+  background: #fff4e5;
+  border: 1px solid #f0c36d;
+  border-left: 4px solid var(--amber);
+  border-radius: 10px;
+  color: #6b4a12;
+  font-size: 13.5px;
+  line-height: 1.5;
+  padding: 11px 14px;
+  overflow-wrap: anywhere;
+}
+.data-warning[hidden] { display: none; }
+
 .hero {
   background: linear-gradient(135deg, #0d2c4c 0%, #153f6b 55%, #1f4f83 100%);
   color: #fff;

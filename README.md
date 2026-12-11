@@ -400,6 +400,7 @@ change, status) and its **Download CSV** button serves `GET /api/inventory.csv`.
 ### Other read-only routes
 
 - `GET /api/inventory.csv` — the current inventory as CSV, with a `group` column (`new` / `pre-owned` / `unknown`)
+- `GET /api/version` — latest poll id per store; the dashboard's cheap change check before a full read
 - `GET /api/health` — poll history, DB counts, scheduler state, robots/UA status, recent raw pages
 - `GET /api/raw/:id` — decompressed raw HTML for debugging after a redesign
 - `GET /` — dashboard
