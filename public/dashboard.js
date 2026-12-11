@@ -31,7 +31,6 @@ const state = {
   lastApiError: null,
   sitesCacheUsedAt: null,
   sitesError: null,
-  pollVersion: null,
   sites: [],
   siteId: 'giles',
   view: 'manager',
@@ -2004,36 +2003,8 @@ function renderAll() {
   for (const panel of storePanels) panel.hidden = !(inStore && tab === 'overview');
 }
 
-async function readPollVersion() {
-  try {
-    const response = await fetch('/api/version', { cache: 'no-store' });
-    if (!response.ok) return null;
-    const body = await response.json();
-    return body?.polls ? JSON.stringify(body.polls) : null;
-  } catch {
-    return null;
-  }
-}
-
-async function autoRefresh() {
-  if (document.prerendering || document.hidden || state.loading) return;
-  const version = await readPollVersion();
-  if (
-    version &&
-    version === state.pollVersion &&
-    state.inventory &&
-    !state.cacheUsedAt &&
-    !state.lastApiError &&
-    !state.sitesCacheUsedAt &&
-    !state.sitesError
-  ) {
-    $('footerClock').textContent = new Date().toLocaleString();
-    return;
-  }
-  await load({ quiet: true, version });
-}
-
-async function load({ quiet = false, version } = {}) {
+// No timer. The page loads on open, on Refresh, and after Pull fresh data; stores and dates load on demand.
+async function load({ quiet = false, skipSites = false } = {}) {
   if (state.loading) return;
   state.loading = true;
   state.cacheUsedAt = null;
@@ -2041,7 +2012,6 @@ async function load({ quiet = false, version } = {}) {
   state.sitesCacheUsedAt = null;
   state.sitesError = null;
   if (!quiet) setConnection('loading', 'Loading…');
-  const versionAtStart = version === undefined ? await readPollVersion() : version;
 
   const invPath = state.inventoryDate
     ? withSite(`/api/inventory?date=${encodeURIComponent(state.inventoryDate)}`)
@@ -2053,7 +2023,7 @@ async function load({ quiet = false, version } = {}) {
       : withSite('/api/inventory.csv');
   }
 
-  const sitesRequest = IS_LOCAL_HOST
+  const sitesRequest = IS_LOCAL_HOST || skipSites
     ? Promise.resolve(null)
     : api('/api/sites', {
         trackCache: false,
@@ -2074,10 +2044,10 @@ async function load({ quiet = false, version } = {}) {
   if (mpResult.status === 'fulfilled') {
     state.marketplaceByVin = new Map((mpResult.value?.items || []).map((item) => [item.vin, item]));
   }
-  if (sitesResult.status === 'fulfilled' && sitesResult.value?.sites?.length) {
+  if (sitesResult?.status === 'fulfilled' && sitesResult.value?.sites?.length) {
     state.sites = sitesResult.value.sites;
     if (!state.sites.some((site) => site.id === state.siteId)) state.siteId = state.sites[0].id;
-  } else if (sitesResult.status === 'rejected') {
+  } else if (sitesResult?.status === 'rejected') {
     state.sitesError = sitesResult.reason?.message || 'The store list did not refresh.';
   }
 
@@ -2099,7 +2069,6 @@ async function load({ quiet = false, version } = {}) {
     state.lastApiError = failures[0].reason?.message || 'The server did not respond';
   }
   updateConnection(failures);
-  state.pollVersion = failures.length ? null : versionAtStart;
 
   state.loading = false;
   renderAll();
@@ -2956,10 +2925,6 @@ $('soldLogNext')?.addEventListener('click', () => {
   void loadSoldLog();
 });
 
-document.addEventListener('visibilitychange', () => {
-  if (!document.hidden) void autoRefresh();
-});
-
 window.addEventListener('message', (event) => {
   if (event.source !== window || !event.data) return;
   if (event.data.type === 'VOLVO_EXTENSION_READY') {
@@ -3066,10 +3031,10 @@ async function init() {
       stock: vehicleRoute.stock,
       push: false,
     });
-    void load({ quiet: true });
+    void load({ quiet: true, skipSites: true });
     return;
   }
-  await load();
+  await load({ skipSites: true });
   if (state.view === 'store') {
     if (state.storeTab === 'price-log') void loadPriceLog();
     else if (state.storeTab === 'sold-log') void loadSoldLog();
@@ -3089,19 +3054,3 @@ if (document.prerendering) {
 } else {
   startApp();
 }
-
-window.addEventListener('pageshow', (event) => {
-  if (!event.persisted) return;
-  state.inventory = null;
-  state.items = [];
-  state.managerStores = { giles: null, 'baton-rouge': null, bergeron: null };
-  renderAll();
-  void load();
-});
-
-// D1's free tier bills row reads, and one full dashboard load reads the inventory and its
-// change events. Every minute, ask for the cheap poll version first; read the full data only
-// when a store has a new poll. Hidden tabs do not poll.
-setInterval(() => {
-  void autoRefresh();
-}, 60_000);

@@ -293,7 +293,9 @@ pagination totals were usable and verified; an unmeasured total cannot generate 
 The dashboard has the full feed with vehicle links, Mark all seen and per-item dismiss. The same
 actions are available from the API and the extension. Its **Pull fresh data** button starts a sweep
 immediately (`POST /api/sweep`); the sweep belongs to the service process, so closing the browser or
-the tab does not stop it, and the page can be reopened while it is still running.
+the tab does not stop it, and the page can be reopened while it is still running. The dashboard does
+not run on a timer. It reads data when the page opens, when you press **Refresh**, or when **Pull
+fresh data** finishes. Reload the page to see a scheduled sweep.
 
 ---
 
@@ -400,7 +402,7 @@ change, status) and its **Download CSV** button serves `GET /api/inventory.csv`.
 ### Other read-only routes
 
 - `GET /api/inventory.csv` — the current inventory as CSV, with a `group` column (`new` / `pre-owned` / `unknown`)
-- `GET /api/version` — latest poll id per store; the dashboard's cheap change check before a full read
+- `GET /api/version` — latest finished poll id per store; kept for older dashboard tabs, which poll it (the current page does not)
 - `GET /api/health` — poll history, DB counts, scheduler state, robots/UA status, recent raw pages
 - `GET /api/raw/:id` — decompressed raw HTML for debugging after a redesign
 - `GET /` — dashboard

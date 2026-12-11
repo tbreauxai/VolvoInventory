@@ -1,8 +1,8 @@
 import { SITES, json } from '../../cloudflare/lib.js';
 
-// A very cheap change check for the dashboard: one row per store from the polls table.
-// The client polls this once a minute and only re-reads inventory when a store has a new poll.
-// Every sweep and capture starts a poll, so this is enough to notice a pull from any computer.
+// A very cheap change check: one row per store from the polls table.
+// Kept for dashboard tabs opened before the no-poll page shipped; the current page does not call it.
+// Every sweep and capture starts a poll, so an older tab can still notice a pull from any computer.
 export async function onRequestGet({ env }) {
   const ids = SITES.map((site) => site.id);
   const placeholders = ids.map(() => '?').join(', ');

@@ -88,14 +88,14 @@ test('popup external link click never marks seen; only explicit Seen / Mark all 
   assert.match(popup, /markAllBtn.*addEventListener\('click',\s*markAll\)/s);
 });
 
-test('dashboard prevents stale prerender and bfcache/HTTP cache on first load', () => {
+test('dashboard prevents stale prerender and HTTP cache; it does not poll', () => {
   const dashboardJs = fs.readFileSync(path.resolve('public/dashboard.js'), 'utf8');
   const swJs = fs.readFileSync(path.resolve('public/sw.js'), 'utf8');
   const headers = fs.readFileSync(path.resolve('public/_headers'), 'utf8');
   assert.match(dashboardJs, /cache:\s*'no-store'/);
   assert.match(dashboardJs, /document\.prerendering/);
   assert.match(dashboardJs, /prerenderingchange/);
-  assert.match(dashboardJs, /pageshow/);
+  assert.doesNotMatch(dashboardJs, /setInterval\(/);
   assert.match(swJs, /cache:\s*'no-store'/);
   assert.doesNotMatch(swJs, /'\/dashboard\.html'/);
   assert.match(headers, /\/dashboard\.js[\s\S]*Cache-Control:\s*no-store/);
