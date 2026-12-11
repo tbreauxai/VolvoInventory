@@ -29,6 +29,8 @@ const state = {
   error: null,
   cacheUsedAt: null,
   lastApiError: null,
+  sitesCacheUsedAt: null,
+  sitesError: null,
   pollVersion: null,
   sites: [],
   siteId: 'giles',
@@ -217,12 +219,13 @@ async function readApiCache(path) {
 }
 
 async function api(path, options = {}) {
-  const isGet = !options.method || options.method.toUpperCase() === 'GET';
+  const { trackCache = true, onCache, ...fetchOptions } = options;
+  const isGet = !fetchOptions.method || fetchOptions.method.toUpperCase() === 'GET';
   try {
     const response = await fetch(path, {
       cache: 'no-store',
       headers: { 'Content-Type': 'application/json' },
-      ...options,
+      ...fetchOptions,
     });
     if (!response.ok) {
       let message = `HTTP ${response.status}`;
@@ -242,12 +245,15 @@ async function api(path, options = {}) {
       const cached = await readApiCache(path);
       if (cached) {
         const savedAt = cached.savedAt || Date.now();
-        state.cacheUsedAt = state.cacheUsedAt ? Math.min(state.cacheUsedAt, savedAt) : savedAt;
-        state.lastApiError = state.lastApiError || error.message;
+        if (onCache) onCache(savedAt, error);
+        if (trackCache) {
+          state.cacheUsedAt = state.cacheUsedAt ? Math.min(state.cacheUsedAt, savedAt) : savedAt;
+          state.lastApiError = state.lastApiError || error.message;
+        }
         return cached.data;
       }
     }
-    state.lastApiError = state.lastApiError || error.message;
+    if (trackCache) state.lastApiError = state.lastApiError || error.message;
     throw error;
   }
 }
@@ -288,7 +294,8 @@ function describeApiError(message) {
 function renderDataWarning() {
   const banner = $('dataWarning');
   if (!banner) return;
-  if (!state.cacheUsedAt && !state.lastApiError) {
+  const trackedDown = Boolean(state.cacheUsedAt || state.lastApiError);
+  if (!trackedDown && !state.sitesCacheUsedAt && !state.sitesError) {
     banner.hidden = true;
     banner.textContent = '';
     return;
@@ -302,12 +309,23 @@ function renderDataWarning() {
     parts.push(
       `Live data is not available. This page shows a saved copy from ${fullTime(savedIso)} (${relativeTime(savedIso)}). The ${where} did not respond, so this page is out of date.${otherComputer}`,
     );
-  } else {
+  } else if (state.lastApiError) {
     parts.push(
       `Live data is not available. The ${IS_LOCAL_HOST ? 'local watcher service' : 'shared cloud database'} did not respond.`,
     );
   }
-  if (state.lastApiError) parts.push(`Server said: ${describeApiError(state.lastApiError)}`);
+  if (trackedDown && state.lastApiError) {
+    parts.push(`Server said: ${describeApiError(state.lastApiError)}`);
+  }
+  if (!trackedDown && state.sitesCacheUsedAt) {
+    const savedIso = new Date(state.sitesCacheUsedAt).toISOString();
+    parts.push(
+      `The store list could not refresh. Showing a saved list from ${fullTime(savedIso)} (${relativeTime(savedIso)}).`,
+    );
+  }
+  if (!trackedDown && state.sitesError) {
+    parts.push(`Store list: ${describeApiError(state.sitesError)}`);
+  }
   banner.textContent = parts.join(' ');
   banner.hidden = false;
 }
@@ -990,7 +1008,7 @@ function storeLastSweepAt(siteId, inventory) {
   }
   if (latestIso) return latestIso;
   const site = state.sites.find((item) => item.id === siteId);
-  return site?.poll?.finishedAt || site?.poll?.startedAt || inventory?.generatedAt || null;
+  return site?.poll?.finishedAt || site?.poll?.startedAt || null;
 }
 
 async function loadManagerView({ gilesInventory: preloadedGiles = null } = {}) {
@@ -2005,7 +2023,9 @@ async function autoRefresh() {
     version === state.pollVersion &&
     state.inventory &&
     !state.cacheUsedAt &&
-    !state.lastApiError
+    !state.lastApiError &&
+    !state.sitesCacheUsedAt &&
+    !state.sitesError
   ) {
     $('footerClock').textContent = new Date().toLocaleString();
     return;
@@ -2018,6 +2038,8 @@ async function load({ quiet = false, version } = {}) {
   state.loading = true;
   state.cacheUsedAt = null;
   state.lastApiError = null;
+  state.sitesCacheUsedAt = null;
+  state.sitesError = null;
   if (!quiet) setConnection('loading', 'Loading…');
   const versionAtStart = version === undefined ? await readPollVersion() : version;
 
@@ -2031,7 +2053,16 @@ async function load({ quiet = false, version } = {}) {
       : withSite('/api/inventory.csv');
   }
 
-  const sitesRequest = IS_LOCAL_HOST ? Promise.resolve(null) : api('/api/sites');
+  const sitesRequest = IS_LOCAL_HOST
+    ? Promise.resolve(null)
+    : api('/api/sites', {
+        trackCache: false,
+        onCache: (savedAt) => {
+          state.sitesCacheUsedAt = state.sitesCacheUsedAt
+            ? Math.min(state.sitesCacheUsedAt, savedAt)
+            : savedAt;
+        },
+      });
   const [changesResult, healthResult, inventoryResult, mpResult, sitesResult] =
     await Promise.allSettled([
       api(withSite('/api/changes?limit=150')),
@@ -2046,6 +2077,8 @@ async function load({ quiet = false, version } = {}) {
   if (sitesResult.status === 'fulfilled' && sitesResult.value?.sites?.length) {
     state.sites = sitesResult.value.sites;
     if (!state.sites.some((site) => site.id === state.siteId)) state.siteId = state.sites[0].id;
+  } else if (sitesResult.status === 'rejected') {
+    state.sitesError = sitesResult.reason?.message || 'The store list did not refresh.';
   }
 
   if (changesResult.status === 'fulfilled') {
@@ -2059,7 +2092,7 @@ async function load({ quiet = false, version } = {}) {
   if (healthResult.status === 'fulfilled') state.health = healthResult.value;
   if (inventoryResult.status === 'fulfilled') state.inventory = inventoryResult.value;
 
-  const failures = [changesResult, healthResult, inventoryResult, mpResult, sitesResult].filter(
+  const failures = [changesResult, healthResult, inventoryResult, mpResult].filter(
     (result) => result.status === 'rejected',
   );
   if (failures.length && !state.lastApiError) {

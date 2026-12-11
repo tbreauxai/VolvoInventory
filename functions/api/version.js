@@ -7,7 +7,9 @@ export async function onRequestGet({ env }) {
   const ids = SITES.map((site) => site.id);
   const placeholders = ids.map(() => '?').join(', ');
   const rows = await env.DB.prepare(
-    `SELECT site_id, MAX(id) AS poll_id FROM polls WHERE site_id IN (${placeholders}) GROUP BY site_id`,
+    `SELECT site_id, MAX(id) AS poll_id FROM polls
+     WHERE status != 'running' AND site_id IN (${placeholders})
+     GROUP BY site_id`,
   )
     .bind(...ids)
     .all();

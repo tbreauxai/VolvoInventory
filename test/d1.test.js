@@ -487,6 +487,28 @@ test('GET /api/health reports the last poll and D1 counts', async () => {
     const versionBody = await version.json();
     assert.equal(version.status, 200);
     assert.equal(versionBody.polls.giles, body.poll.id);
+
+    // A running poll must not advance the version: its data is not written yet.
+    const running = await fixture.env.DB.prepare(
+      "INSERT INTO polls (site_id, trigger, started_at, status) VALUES ('giles', 'manual', ?, 'running')",
+    )
+      .bind('2026-11-03T12:01:00.000Z')
+      .run();
+    const runningId = Number(running.meta.last_row_id);
+    const runningVersion = await versionRoute({
+      request: new Request('https://dash.test/api/version'),
+      env: fixture.env,
+    });
+    assert.equal((await runningVersion.json()).polls.giles, body.poll.id);
+
+    await fixture.env.DB.prepare("UPDATE polls SET status = 'ok', finished_at = ? WHERE id = ?")
+      .bind('2026-11-03T12:02:00.000Z', runningId)
+      .run();
+    const finishedVersion = await versionRoute({
+      request: new Request('https://dash.test/api/version'),
+      env: fixture.env,
+    });
+    assert.equal((await finishedVersion.json()).polls.giles, runningId);
   } finally {
     fixture.cleanup();
   }
