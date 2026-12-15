@@ -2943,6 +2943,11 @@ window.addEventListener('message', (event) => {
 if ('serviceWorker' in navigator) {
   navigator.serviceWorker.register('/sw.js').catch(() => {});
 }
+// Keep the saved API answers and offline shell in IndexedDB / Cache Storage when the browser
+// asks for space. The request is advisory: a refusal changes nothing.
+if (navigator.storage?.persist) {
+  void navigator.storage.persist().catch(() => {});
+}
 
 function parseVehicleRoute(locationHref = window.location.href) {
   const url = new URL(locationHref);

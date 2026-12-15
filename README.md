@@ -104,7 +104,7 @@ Useful commands:
 | `npm run list` | Full current inventory split into **new**, **likely loaner** and **pre-owned**, one line per VIN with mileage and price (`--json` or `--csv` for the app) |
 | `npm run diagnose -- --file page.html` | Layer-by-layer extraction report for saved HTML |
 | `npm run diagnose -- --url URL` | Same, fetching one allowed page |
-| `npm test` | 68 offline tests (extraction, HTTP guards, diff rules, breaker/recovery, pagination and full-source verification including repeated, short, capped and failed pages, expected-count drift, subset mismatch, coalesced failure events, pruning, API, manifest, and D1/Pages parity against the local API) |
+| `npm test` | Offline test suite (extraction, HTTP guards, diff rules, breaker/recovery, pagination and full-source verification including repeated, short, capped and failed pages, expected-count drift, subset mismatch, coalesced failure events, pruning, API, manifest, D1/Pages parity against the local API, and the offline service worker) |
 | `npm run drill` | Human-readable replay of new/price/status/mileage/sold/breaker/recovery rules |
 | `npm run prune` | Removes snapshots and raw HTML past retention now (also scheduled) |
 | `npm run icons` | Regenerates extension PNGs |
@@ -296,6 +296,24 @@ immediately (`POST /api/sweep`); the sweep belongs to the service process, so cl
 the tab does not stop it, and the page can be reopened while it is still running. The dashboard does
 not run on a timer. It reads data when the page opens, when you press **Refresh**, or when **Pull
 fresh data** finishes. Reload the page to see a scheduled sweep.
+
+## Offline use
+
+After the page has loaded once while online, the browser keeps a saved copy so the dashboard
+still opens without a connection:
+
+- The service worker (`public/sw.js`) saves the page shell (HTML, CSS, JS, manifest, icons).
+  While online, every page load still goes to the network first and replaces the saved shell,
+  so the saved copy is only used when the network fails or the browser is offline.
+- Every successful API read is stored in IndexedDB (localStorage is the fallback). When a
+  request fails, the page shows the saved answer and a "Saved copy" banner with the time it
+  was saved. The browser is asked to keep this storage persistent.
+- Inventory groups, search and filters, the manager view, and stores already loaded work from
+  that saved copy. Pulling fresh data, seen/dismissed actions, manager note edits and CSV
+  downloads need a connection. History tabs (Price Log, Sold Log, Daily Summary) and vehicle
+  history pages only work offline after they were opened online once.
+- The next online load replaces the saved answers. Clearing site data in the browser deletes
+  the saved copy.
 
 ---
 
@@ -700,7 +718,7 @@ src/scheduler.js        sweep retries, scheduled pruning
 src/db.js               SQLite schema and queries
 src/raw.js              gzipped raw HTML storage / safe reads
 src/server.js           JSON API + dashboard + raw HTML viewer
-public/                 dashboard (no build step)
+public/                 dashboard (no build step) and offline service worker
 cloudflare/             D1 schema, site migrations, the Pages sweep/capture and shared read helpers
 scripts/capture.js      posts browser-saved competitor pages to /api/capture
 functions/api/          Pages Functions serving the dashboard API from D1
