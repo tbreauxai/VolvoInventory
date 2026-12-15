@@ -580,6 +580,22 @@ its rows as `site_id = 'giles'` and keeps seen/dismissed flags:
 npx wrangler d1 execute volvo-inventory --remote --file=cloudflare/migrations/002-sites.sql
 ```
 
+An existing database also needs the read-model cache table:
+
+```bash
+npx wrangler d1 execute volvo-inventory --remote --file=cloudflare/migrations/005-read-models.sql
+```
+
+D1 bills **rows read**, not requests (5 million rows read per day on the free plan), so a page
+open must not rescan vehicles, events and first prices. `/api/inventory`, `/api/changes`,
+`/api/sites`, `/api/health` and `/api/seen` serve their answers from `read_models`: one
+precomputed JSON row per answer, rebuilt lazily when missing and dropped whenever a sweep,
+capture, `npm run d1:push` or seen/dismiss action changes that store. A manager page open
+reads about 20 rows instead of ~2,200, and the cost does not grow with history. Cached rows
+carry a schema version, and a read that races a write cannot store its stale answer. Without
+migration 005, or when a cached row would exceed 1.5 MB, the routes fall back to the live
+query.
+
 2. Put the returned `database_id` into `wrangler.toml`, then deploy. Leave the build command
    empty and use `public` as the output directory:
 

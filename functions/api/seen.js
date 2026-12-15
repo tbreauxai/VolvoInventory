@@ -1,4 +1,5 @@
-import { json, siteIdFromRequest, unseenCount } from '../../cloudflare/lib.js';
+import { json, siteIdFromRequest } from '../../cloudflare/lib.js';
+import { getSiteStats, invalidateSeenReadModels } from '../../cloudflare/read-model.js';
 
 const MAX_IDS = 100;
 
@@ -11,23 +12,15 @@ function parseIds(value) {
 }
 
 async function summary(db, siteId) {
-  const [latest, total, unseen] = await Promise.all([
-    db
-      .prepare('SELECT id, created_at FROM events WHERE site_id = ? ORDER BY id DESC LIMIT 1')
-      .bind(siteId)
-      .first(),
-    db.prepare('SELECT COUNT(*) AS count FROM events WHERE site_id = ?').bind(siteId).first(),
-    unseenCount(db, siteId),
+  const [stats, pollRow] = await Promise.all([
+    getSiteStats(db, siteId),
+    db.prepare('SELECT * FROM polls WHERE site_id = ? ORDER BY id DESC LIMIT 1').bind(siteId).first(),
   ]);
-  const pollRow = await db
-    .prepare('SELECT * FROM polls WHERE site_id = ? ORDER BY id DESC LIMIT 1')
-    .bind(siteId)
-    .first();
   return {
-    unseenCount: unseen,
-    totalEvents: total ? Number(total.count) : 0,
-    latestEventId: latest ? Number(latest.id) : 0,
-    latestEventAt: latest ? latest.created_at : null,
+    unseenCount: stats.unseen,
+    totalEvents: stats.events,
+    latestEventId: stats.latestEventId,
+    latestEventAt: stats.latestEventAt,
     poll: pollRow
       ? {
           id: Number(pollRow.id),
@@ -113,6 +106,10 @@ export async function onRequestPost({ request, env }) {
       .run();
     dismissed = Number(result.meta?.changes) || 0;
   }
+
+  // Seen/dismissed flags live in the cached feed pages and unseen counts; drop them and
+  // rebuild the counters below so the next open does not serve the old badge or feed.
+  if (markedSeen || dismissed) await invalidateSeenReadModels(db, siteId);
 
   const current = await summary(db, siteId);
   return json({

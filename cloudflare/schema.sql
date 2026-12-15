@@ -124,3 +124,13 @@ CREATE TABLE IF NOT EXISTS marketplace_listings (
   updated_at TEXT NOT NULL,
   PRIMARY KEY (site_id, vin)
 );
+
+-- Precomputed JSON answers for the dashboard API (see cloudflare/read-model.js).
+-- D1 bills rows read, so serving one cached row costs one row read no matter how many
+-- vehicles or events it summarizes. Keys are `site:<siteId>:inventory`, `site:<siteId>:stats`
+-- and `site:<siteId>:changes:<query>`; rows rebuild lazily and drop when a store changes.
+CREATE TABLE IF NOT EXISTS read_models (
+  key TEXT PRIMARY KEY,
+  body TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);

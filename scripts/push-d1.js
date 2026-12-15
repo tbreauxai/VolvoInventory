@@ -14,6 +14,7 @@
 // and avoids tracking incremental diffs. Retained history (snapshots, raw pages) stays local.
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { dataMarkKey, siteReadModelPrefix } from '../cloudflare/read-model.js';
 
 const D1_ROW_PARAM_BUDGET = 90; // D1 allows ~100 bound parameters per statement.
 
@@ -293,6 +294,25 @@ async function main() {
       sql: 'INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value',
       params: [key, value],
     });
+  }
+
+  // Mark the home store stale, then drop its cached read models so the next dashboard read
+  // rebuilds them from the rows just pushed. A database without migration 005 has no
+  // read_models table and simply skips this block.
+  try {
+    await d1Fetch({
+      ...client,
+      sql: `INSERT INTO read_models (key, body, updated_at) VALUES (?, '{}', ?)
+            ON CONFLICT(key) DO UPDATE SET updated_at = excluded.updated_at`,
+      params: [dataMarkKey(SITE_ID), new Date().toISOString()],
+    });
+    await d1Fetch({
+      ...client,
+      sql: "DELETE FROM read_models WHERE key LIKE ? ESCAPE '\\'",
+      params: [`${siteReadModelPrefix(SITE_ID)}%`],
+    });
+  } catch (error) {
+    if (!/no such table/i.test(error.message)) throw error;
   }
 
   console.log('push-d1: D1 updated');

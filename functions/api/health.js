@@ -4,8 +4,8 @@ import {
   json,
   normalizePoll,
   siteIdFromRequest,
-  unseenCount,
 } from '../../cloudflare/lib.js';
+import { getSiteStats } from '../../cloudflare/read-model.js';
 import { isRunningPoll } from '../../cloudflare/sweep.js';
 
 export async function onRequestGet({ request, env }) {
@@ -14,16 +14,11 @@ export async function onRequestGet({ request, env }) {
 
   const db = env.DB;
   const site = getSite(siteId);
-  const [pollRow, recentRows, vehicleRow, eventRow, snapshotRow, unseen] = await Promise.all([
+  const [pollRow, recentRows, snapshotRow, stats] = await Promise.all([
     db.prepare('SELECT * FROM polls WHERE site_id = ? ORDER BY id DESC LIMIT 1').bind(siteId).first(),
     db.prepare('SELECT * FROM polls WHERE site_id = ? ORDER BY id DESC LIMIT 5').bind(siteId).all(),
-    db
-      .prepare('SELECT COUNT(*) AS count FROM vehicles WHERE site_id = ? AND removed_at IS NULL')
-      .bind(siteId)
-      .first(),
-    db.prepare('SELECT COUNT(*) AS count FROM events WHERE site_id = ?').bind(siteId).first(),
     db.prepare('SELECT value FROM meta WHERE key = ?').bind(`snapshot_count:${siteId}`).first(),
-    unseenCount(db, siteId),
+    getSiteStats(db, siteId),
   ]);
 
   return json({
@@ -40,12 +35,12 @@ export async function onRequestGet({ request, env }) {
     // crawled store: competitor stores are collected by browser capture and pushed here.
     uptimeSeconds: null,
     poll: normalizePoll(pollRow),
-    unseenCount: unseen,
+    unseenCount: stats.unseen,
     stats: {
-      vehicles: vehicleRow ? Number(vehicleRow.count) : 0,
+      vehicles: stats.vehicles,
       snapshots: snapshotRow ? Number(snapshotRow.value) || 0 : 0,
-      events: eventRow ? Number(eventRow.count) : 0,
-      unseen,
+      events: stats.events,
+      unseen: stats.unseen,
     },
     politeness: null,
     scheduler: isRunningPoll(pollRow)

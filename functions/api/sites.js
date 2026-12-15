@@ -1,4 +1,5 @@
 import { DEFAULT_SITE_ID, SITES, json, normalizePoll } from '../../cloudflare/lib.js';
+import { getSiteStats } from '../../cloudflare/read-model.js';
 
 // Lists every store in config/sites.json with just enough state for the dashboard switcher:
 // what it is, how it is collected, and whether anything has arrived yet.
@@ -7,28 +8,19 @@ export async function onRequestGet({ env }) {
   const sites = [];
 
   for (const site of SITES) {
-    const [vehicleRow, unseenRow, pollRow] = await Promise.all([
-      db
-        .prepare('SELECT COUNT(*) AS count FROM vehicles WHERE site_id = ? AND removed_at IS NULL')
-        .bind(site.id)
-        .first(),
-      db
-        .prepare(
-          'SELECT COUNT(*) AS count FROM events WHERE site_id = ? AND seen_at IS NULL AND dismissed_at IS NULL',
-        )
-        .bind(site.id)
-        .first(),
+    const [stats, pollRow] = await Promise.all([
+      getSiteStats(db, site.id),
       db.prepare('SELECT * FROM polls WHERE site_id = ? ORDER BY id DESC LIMIT 1').bind(site.id).first(),
     ]);
 
     sites.push({
       ...site,
       stats: {
-        vehicles: vehicleRow ? Number(vehicleRow.count) : 0,
-        unseen: unseenRow ? Number(unseenRow.count) : 0,
+        vehicles: stats.vehicles,
+        unseen: stats.unseen,
       },
       poll: normalizePoll(pollRow),
-      hasData: Boolean(vehicleRow && Number(vehicleRow.count) > 0),
+      hasData: stats.vehicles > 0,
     });
   }
 

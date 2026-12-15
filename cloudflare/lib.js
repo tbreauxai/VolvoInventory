@@ -9,6 +9,13 @@
 // threaded through every query, so a competitor's VIN can never overwrite the home store's.
 import { siteRegistry } from './generated-config.js';
 import { inventoryRow } from '../src/inventory.js';
+import {
+  dataMarkKey,
+  getReadModel,
+  inventoryKey,
+  putReadModel,
+  refreshInventoryClock,
+} from './read-model.js';
 import { nowIso } from '../src/util.js';
 
 export const SITES = siteRegistry.sites;
@@ -109,16 +116,6 @@ export function normalizePoll(row) {
   };
 }
 
-export async function unseenCount(db, siteId = DEFAULT_SITE_ID) {
-  const row = await db
-    .prepare(
-      'SELECT COUNT(*) AS count FROM events WHERE site_id = ? AND seen_at IS NULL AND dismissed_at IS NULL',
-    )
-    .bind(siteId)
-    .first();
-  return row ? Number(row.count) : 0;
-}
-
 function compareRows(a, b) {
   return (
     (b.year ?? 0) - (a.year ?? 0) ||
@@ -199,4 +196,24 @@ export async function buildInventory(env, { siteId = DEFAULT_SITE_ID, now = nowI
     preOwned,
     unknown,
   };
+}
+
+// Serve the inventory from its one-row read model. On a miss the live query runs once and
+// stores the answer; day counters are always recomputed from the cached timestamps so the
+// cached row does not freeze "days on lot" or the price-review flag between writes.
+export async function readInventory(env, { siteId = DEFAULT_SITE_ID, now = nowIso() } = {}) {
+  const db = env.DB;
+  const cached = await getReadModel(db, inventoryKey(siteId));
+  const parsedNow = Date.parse(now);
+  const nowMs = Number.isFinite(parsedNow) ? parsedNow : Date.now();
+  if (cached && cached.counts && Array.isArray(cached.new)) {
+    return refreshInventoryClock(cached, nowMs);
+  }
+  const since = nowIso();
+  const inventory = await buildInventory(env, { siteId, now });
+  await putReadModel(db, inventoryKey(siteId), inventory, {
+    since,
+    marks: [dataMarkKey(siteId)],
+  });
+  return inventory;
 }

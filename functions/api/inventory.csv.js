@@ -1,5 +1,5 @@
 import { inventoryCsv } from '../../src/inventory.js';
-import { NEW_SOURCE_IDS, buildInventory, getSite, json, siteIdFromRequest } from '../../cloudflare/lib.js';
+import { NEW_SOURCE_IDS, getSite, json, readInventory, siteIdFromRequest } from '../../cloudflare/lib.js';
 import { buildInventoryAtDate } from '../../src/history.js';
 
 export async function onRequestGet({ request, env }) {
@@ -17,7 +17,7 @@ export async function onRequestGet({ request, env }) {
           newSourceIds: site && Array.isArray(site.newSourceIds) ? site.newSourceIds : NEW_SOURCE_IDS,
           hasSiteColumn: true,
         })
-      : await buildInventory(env, { siteId });
+      : await readInventory(env, { siteId });
   const csv = inventoryCsv(inventory);
   const suffix = date && /^\d{4}-\d{2}-\d{2}$/.test(date) ? `-${date}` : '';
   return new Response(csv, {

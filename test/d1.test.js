@@ -11,6 +11,13 @@ import { combinePageTotals } from '../cloudflare/capture.js';
 import { siteConfig } from '../cloudflare/generated-config.js';
 import { runD1Sweep } from '../cloudflare/sweep.js';
 import { NEW_SOURCE_IDS, buildInventory } from '../cloudflare/lib.js';
+import {
+  READ_MODEL_VERSION,
+  dataMarkKey,
+  getReadModel,
+  invalidateSiteReadModels,
+  putReadModel,
+} from '../cloudflare/read-model.js';
 import { onRequest as inventoryRoute } from '../functions/api/inventory.js';
 import { onRequest as inventoryCsvRoute } from '../functions/api/inventory.csv.js';
 import { onRequest as changesRoute } from '../functions/api/changes.js';
@@ -549,6 +556,10 @@ test('POST /api/sweep starts a D1 sweep, rejects concurrent runs, and rejects GE
     assert.equal(conflict.status, 409);
 
     await scheduled;
+    assert.ok(
+      fixture.sqlite.prepare("SELECT updated_at FROM read_models WHERE key = 'mark:giles:data'").get(),
+      'the finished sweep bumps the data mark so cached answers are rebuilt',
+    );
 
     const get = await sweepRoute({ request: new Request('https://dash.test/api/sweep'), env: fixture.env });
     assert.equal(get.status, 405);
@@ -1618,6 +1629,280 @@ test('past-day daily summary and inventory use local America/Chicago day boundar
     const gilesDec7 = dec7Daily.storeCounts.find((s) => s.siteId === 'giles');
     assert.equal(gilesDec7.total, 1, 'Dec 7 must reflect only the remaining car');
     assert.equal(gilesDec7.preOwned, 0);
+  } finally {
+    fixture.cleanup();
+  }
+});
+
+test('inventory reads come from a cached read model and refresh day counters', async () => {
+  const fixture = createFixture();
+  try {
+    const first = await (
+      await inventoryRoute({ request: new Request('https://dash.test/api/inventory'), env: fixture.env })
+    ).json();
+    assert.equal(first.counts.total, 4);
+
+    const cachedRow = fixture.sqlite
+      .prepare("SELECT body FROM read_models WHERE key = 'site:giles:inventory'")
+      .get();
+    assert.ok(cachedRow, 'the inventory answer is stored as one read-model row');
+
+    // Change a source row without invalidating the cache: the route must still serve the
+    // cached row, proving a page open does not rescan vehicles/events/first_prices.
+    fixture.sqlite
+      .prepare(
+        "UPDATE vehicles SET record_json = json_set(record_json, '$.price', 99999) WHERE site_id = 'giles' AND vin = ?",
+      )
+      .run(RECORDS[0].vin);
+    const second = await (
+      await inventoryRoute({ request: new Request('https://dash.test/api/inventory'), env: fixture.env })
+    ).json();
+    const secondRows = [...second.new, ...second.loaner, ...second.preOwned, ...second.unknown];
+    assert.ok(!secondRows.some((row) => row.price === 99999), 'cached row served instead of rescanning vehicles');
+
+    // Day counters and the price-review flag are recomputed from cached timestamps at read time.
+    const seededWrapper = JSON.parse(cachedRow.body);
+    assert.equal(seededWrapper.v, READ_MODEL_VERSION);
+    const preOwned = seededWrapper.data.preOwned[0];
+    preOwned.lastPriceChangeAt = '2020-01-01T00:00:00.000Z';
+    preOwned.firstSeenAt = '2020-01-01T00:00:00.000Z';
+    preOwned.daysSincePriceChange = 0;
+    preOwned.needsPriceReview = false;
+    fixture.sqlite
+      .prepare("UPDATE read_models SET body = ? WHERE key = 'site:giles:inventory'")
+      .run(JSON.stringify(seededWrapper));
+    const third = await (
+      await inventoryRoute({ request: new Request('https://dash.test/api/inventory'), env: fixture.env })
+    ).json();
+    const stale = third.preOwned.find((row) => row.vin === preOwned.vin);
+    assert.ok(stale.daysOnLot >= 10, 'days on lot recomputed from the cached firstSeenAt');
+    assert.ok(stale.daysSincePriceChange >= 10, 'days since price change recomputed');
+    assert.equal(stale.needsPriceReview, true);
+  } finally {
+    fixture.cleanup();
+  }
+});
+
+test('changes and store stats are cached and invalidated by seen and capture writes', async () => {
+  const fixture = createFixture();
+  try {
+    const statsRow = () =>
+      fixture.sqlite.prepare("SELECT body FROM read_models WHERE key = 'site:giles:stats'").get();
+    const changesRows = () =>
+      fixture.sqlite.prepare("SELECT key FROM read_models WHERE key LIKE 'site:giles:changes:%'").all();
+
+    const firstFeed = await (
+      await changesRoute({ request: new Request('https://dash.test/api/changes?limit=150'), env: fixture.env })
+    ).json();
+    assert.equal(firstFeed.count, 2);
+    assert.equal(firstFeed.unseenCount, 2);
+    assert.ok(statsRow(), 'store stats cached as one row');
+    assert.equal(changesRows().length, 1, 'feed page cached');
+
+    // A warm feed read is served from the cached row: a source-table edit made without
+    // invalidation must not appear until a write drops the cache.
+    fixture.sqlite
+      .prepare("UPDATE events SET message = 'mutated without invalidation' WHERE site_id = 'giles' AND id = 1")
+      .run();
+    const warmFeed = await (
+      await changesRoute({ request: new Request('https://dash.test/api/changes?limit=150'), env: fixture.env })
+    ).json();
+    assert.ok(warmFeed.items.every((item) => item.message !== 'mutated without invalidation'));
+
+    const response = await seenRoute({
+      request: new Request('https://dash.test/api/seen', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ all: true }),
+      }),
+      env: fixture.env,
+    });
+    assert.equal((await response.json()).unseenCount, 0);
+
+    const secondFeed = await (
+      await changesRoute({ request: new Request('https://dash.test/api/changes?limit=150'), env: fixture.env })
+    ).json();
+    assert.equal(secondFeed.unseenCount, 0);
+    assert.ok(secondFeed.items.every((item) => item.seen === true));
+
+    const sites = await (
+      await sitesRoute({ request: new Request('https://dash.test/api/sites'), env: fixture.env })
+    ).json();
+    const giles = sites.sites.find((site) => site.id === 'giles');
+    assert.equal(giles.stats.unseen, 0);
+    assert.equal(giles.stats.vehicles, 4);
+
+    const bergeronVin = 'YV4062PE8T1478433';
+    const capture = await captureRoute({
+      request: new Request('https://dash.test/api/capture?site=bergeron', {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/html' },
+        body: ddcPage([ddcVehicle({ vin: bergeronVin, msrp: 71354, price: 69854 })], { totalCount: 1 }),
+      }),
+      env: fixture.env,
+    });
+    assert.equal(capture.status, 200);
+    const bergeron = await (
+      await inventoryRoute({ request: new Request('https://dash.test/api/inventory?site=bergeron'), env: fixture.env })
+    ).json();
+    assert.equal(bergeron.counts.total, 1);
+    assert.ok(
+      fixture.sqlite.prepare("SELECT 1 AS ok FROM read_models WHERE key = 'site:bergeron:inventory'").get(),
+      'the capture refilled the store cache on the next read',
+    );
+    const health = await (
+      await healthRoute({ request: new Request('https://dash.test/api/health?site=bergeron'), env: fixture.env })
+    ).json();
+    assert.equal(health.stats.vehicles, 1);
+
+    // Cache the (empty) feed, then capture a price drop: the stale feed and stats must be dropped.
+    const emptyFeed = await (
+      await changesRoute({ request: new Request('https://dash.test/api/changes?site=bergeron'), env: fixture.env })
+    ).json();
+    assert.equal(emptyFeed.count, 0);
+    const second = await captureRoute({
+      request: new Request('https://dash.test/api/capture?site=bergeron', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          pages: [
+            {
+              url: 'https://www.bergeronvolvocars.com/new-inventory/index.htm',
+              html: ddcPage([ddcVehicle({ vin: bergeronVin, msrp: 71354, price: 68000 })], { totalCount: 1 }),
+            },
+          ],
+        }),
+      }),
+      env: fixture.env,
+    });
+    assert.equal(second.status, 200);
+    const bergeronFeed = await (
+      await changesRoute({ request: new Request('https://dash.test/api/changes?site=bergeron'), env: fixture.env })
+    ).json();
+    assert.ok(bergeronFeed.items.some((item) => item.type === 'PRICE_CHANGED'));
+    const bergeronHealth = await (
+      await healthRoute({ request: new Request('https://dash.test/api/health?site=bergeron'), env: fixture.env })
+    ).json();
+    assert.equal(bergeronHealth.stats.events, bergeronFeed.count, 'stats rebuilt after the capture, not served stale');
+    assert.ok(bergeronHealth.stats.events >= 1);
+    const bergeronInventory = await (
+      await inventoryRoute({ request: new Request('https://dash.test/api/inventory?site=bergeron'), env: fixture.env })
+    ).json();
+    assert.equal(bergeronInventory.new[0].price, 68000);
+  } finally {
+    fixture.cleanup();
+  }
+});
+
+test('failed captures still invalidate cached stats and bump the data mark', async () => {
+  const fixture = createFixture();
+  try {
+    const before = await (
+      await healthRoute({ request: new Request('https://dash.test/api/health?site=bergeron'), env: fixture.env })
+    ).json();
+    assert.equal(before.stats.events, 0);
+    assert.ok(!fixture.sqlite.prepare("SELECT 1 FROM read_models WHERE key = 'mark:bergeron:data'").get());
+
+    const blocked = await captureRoute({
+      request: new Request('https://dash.test/api/capture?site=bergeron', {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/html' },
+        body: '<html><body>Access Denied</body></html>',
+      }),
+      env: fixture.env,
+    });
+    assert.equal(blocked.status, 422);
+
+    const after = await (
+      await healthRoute({ request: new Request('https://dash.test/api/health?site=bergeron'), env: fixture.env })
+    ).json();
+    assert.equal(after.stats.events, 1, 'the SCRAPE_FAILED event invalidated the cached stats');
+    assert.ok(
+      fixture.sqlite.prepare("SELECT updated_at FROM read_models WHERE key = 'mark:bergeron:data'").get(),
+      'failed capture bumps the data mark',
+    );
+  } finally {
+    fixture.cleanup();
+  }
+});
+
+test('read models ignore stale versions, skip oversized rows, and reject writes older than an invalidation', async () => {
+  const fixture = createFixture();
+  try {
+    fixture.sqlite
+      .prepare("INSERT INTO read_models (key, body, updated_at) VALUES ('site:giles:inventory', ?, ?)")
+      .run(JSON.stringify({ v: READ_MODEL_VERSION + 1, data: { counts: { total: 99 }, new: [] } }), NOW);
+    assert.equal(await getReadModel(fixture.env.DB, 'site:giles:inventory'), null);
+
+    assert.equal(
+      await putReadModel(fixture.env.DB, 'site:giles:inventory', { items: ['x'.repeat(1_600_000)] }),
+      false,
+    );
+    assert.equal(await getReadModel(fixture.env.DB, 'site:giles:inventory'), null);
+
+    const startedBeforeInvalidation = new Date(Date.now() - 5_000).toISOString();
+    await invalidateSiteReadModels(fixture.env.DB, 'giles');
+    const staleWritten = await putReadModel(
+      fixture.env.DB,
+      'site:giles:inventory',
+      { counts: { total: 7 }, new: [], loaner: [], preOwned: [], unknown: [] },
+      { since: startedBeforeInvalidation, marks: [dataMarkKey('giles')] },
+    );
+    assert.equal(staleWritten, false, 'a read that started before the invalidation must not refill the cache');
+    assert.equal(await getReadModel(fixture.env.DB, 'site:giles:inventory'), null);
+
+    const startedAfterInvalidation = new Date(Date.now() + 5_000).toISOString();
+    const freshWritten = await putReadModel(
+      fixture.env.DB,
+      'site:giles:inventory',
+      { counts: { total: 7 }, new: [], loaner: [], preOwned: [], unknown: [] },
+      { since: startedAfterInvalidation, marks: [dataMarkKey('giles')] },
+    );
+    assert.equal(freshWritten, true);
+    assert.equal((await getReadModel(fixture.env.DB, 'site:giles:inventory')).counts.total, 7);
+
+    // The inventory route treats an old-version row as a miss and rebuilds it live.
+    fixture.sqlite
+      .prepare("UPDATE read_models SET body = ? WHERE key = 'site:giles:inventory'")
+      .run(JSON.stringify({ v: READ_MODEL_VERSION + 1, data: { counts: { total: 99 }, new: [] } }));
+    const inventory = await (
+      await inventoryRoute({ request: new Request('https://dash.test/api/inventory'), env: fixture.env })
+    ).json();
+    assert.equal(inventory.counts.total, 4);
+  } finally {
+    fixture.cleanup();
+  }
+});
+
+test('routes still work on a database without the read_models migration', async () => {
+  const fixture = createFixture();
+  try {
+    fixture.sqlite.exec('DROP TABLE read_models');
+    const inventory = await (
+      await inventoryRoute({ request: new Request('https://dash.test/api/inventory'), env: fixture.env })
+    ).json();
+    assert.equal(inventory.counts.total, 4);
+    const feed = await (
+      await changesRoute({ request: new Request('https://dash.test/api/changes'), env: fixture.env })
+    ).json();
+    assert.equal(feed.count, 2);
+    const sites = await (
+      await sitesRoute({ request: new Request('https://dash.test/api/sites'), env: fixture.env })
+    ).json();
+    assert.equal(sites.sites.find((site) => site.id === 'giles').stats.vehicles, 4);
+    const health = await (
+      await healthRoute({ request: new Request('https://dash.test/api/health'), env: fixture.env })
+    ).json();
+    assert.equal(health.stats.events, 2);
+    const seen = await seenRoute({
+      request: new Request('https://dash.test/api/seen', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ all: true }),
+      }),
+      env: fixture.env,
+    });
+    assert.equal((await seen.json()).unseenCount, 0);
   } finally {
     fixture.cleanup();
   }

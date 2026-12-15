@@ -209,7 +209,7 @@ function stringOrNull(value) {
   return text ? text : null;
 }
 
-function daysSince(iso, nowMs) {
+export function daysSince(iso, nowMs) {
   if (!iso) return null;
   const timestamp = Date.parse(iso);
   if (!Number.isFinite(timestamp)) return null;

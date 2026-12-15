@@ -17,6 +17,7 @@ import {
 import { dominantLayer, mergeRecord } from '../src/sweep.js';
 import { localDayKey, nowIso } from '../src/util.js';
 import { getSite } from './lib.js';
+import { invalidateSiteReadModels } from './read-model.js';
 import { buildWorkerConfig, loadPreviousVehicles, startD1Poll } from './sweep.js';
 
 const D1_BATCH_SIZE = 80;
@@ -31,6 +32,22 @@ async function execBatch(db, statements) {
       for (const stmt of chunk) await stmt.run();
     }
   }
+}
+
+// Always drop the store's cached answers, even when a later chunk of a partial write fails.
+async function commitCapture(db, siteId, statements) {
+  let batchError = null;
+  try {
+    await execBatch(db, statements);
+  } catch (error) {
+    batchError = error;
+  }
+  try {
+    await invalidateSiteReadModels(db, siteId);
+  } catch (error) {
+    if (!batchError) throw error;
+  }
+  if (batchError) throw batchError;
 }
 
 // Accepts raw HTML (one saved page), a JSON array of pages, or {"pages":[...]}. Each page may
@@ -250,7 +267,7 @@ export async function ingestCapture({
       vehiclesSeen: current.size,
       reason: reasons.join('; '),
     });
-    await execBatch(db, [
+    await commitCapture(db, siteId, [
       db
         .prepare(
           `UPDATE polls
@@ -455,7 +472,7 @@ export async function ingestCapture({
       ),
   );
 
-  await execBatch(db, stmts);
+  await commitCapture(db, siteId, stmts);
 
   return {
     ok: true,

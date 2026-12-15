@@ -9,6 +9,7 @@ import { PoliteClient } from '../src/http.js';
 import { buildFailureMessage, dominantLayer, mergeRecord, walkSourcePages } from '../src/sweep.js';
 import { localDayKey, nowIso } from '../src/util.js';
 import { getSite, parseJson } from './lib.js';
+import { invalidateSiteReadModels } from './read-model.js';
 
 const STALE_RUNNING_MS = 5 * 60 * 1000;
 const D1_BATCH_SIZE = 80;
@@ -433,6 +434,7 @@ export async function runD1Sweep({
           ),
       ];
       await execBatch(db, stmts);
+      await invalidateSiteReadModels(db, siteId);
       return { ok: false, pollId, reason: reasons.join('; '), total, pagesFetched, durationMs };
     }
 
@@ -619,6 +621,7 @@ export async function runD1Sweep({
     );
 
     await execBatch(db, stmts);
+    await invalidateSiteReadModels(db, siteId);
     return { ok: true, pollId, total, pagesFetched, durationMs, diff: diff.stats };
   } catch (error) {
     const finishedAt = nowIso();
@@ -631,6 +634,11 @@ export async function runD1Sweep({
       )
       .bind(finishedAt, pagesFetched, error?.message || String(error), durationMs, pollId)
       .run();
+    try {
+      await invalidateSiteReadModels(db, siteId);
+    } catch {
+      // keep returning the sweep error even if the cache cleanup fails
+    }
     return { ok: false, pollId, error: error?.message || String(error), durationMs };
   }
 }

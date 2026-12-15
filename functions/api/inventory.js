@@ -1,4 +1,4 @@
-import { NEW_SOURCE_IDS, buildInventory, getSite, json, siteIdFromRequest } from '../../cloudflare/lib.js';
+import { NEW_SOURCE_IDS, getSite, json, readInventory, siteIdFromRequest } from '../../cloudflare/lib.js';
 import { buildInventoryAtDate } from '../../src/history.js';
 
 export async function onRequestGet({ request, env }) {
@@ -14,7 +14,7 @@ export async function onRequestGet({ request, env }) {
     return json({ ok: true, site, ...inventory });
   }
 
-  const inventory = await buildInventory(env, { siteId });
+  const inventory = await readInventory(env, { siteId });
   return json({ ok: true, site, ...inventory });
 }
 
