@@ -79,7 +79,9 @@ export function buildAlertIssue({
   lines.push(`- Dashboard: ${DASHBOARD_URL}`);
   lines.push('');
   lines.push(
-    'The midnight pull did not finish. Open the failed run for the log, then check the Giles sweep or the hosted API.',
+    eventName === 'workflow_dispatch'
+      ? 'The manual Giles sweep did not finish. Open the failed run for the log, then check the Giles sweep or the hosted API.'
+      : 'The midnight pull did not finish. Open the failed run for the log, then check the Giles sweep or the hosted API.',
   );
   if (owner) lines.push('', `@${owner}`);
 

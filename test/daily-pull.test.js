@@ -358,7 +358,7 @@ test('alert sends for a manual failure when health is down and skips an open dup
   assert.equal(sent.issue.number, 43);
   const issue = JSON.parse(calls.at(-1).init.body);
   assert.match(issue.body, /manual workflow run/);
-  assert.match(issue.body, /The midnight pull did not finish/);
+  assert.match(issue.body, /The manual Giles sweep did not finish/);
 
   const duplicateCalls = [];
   const duplicateFetch = async (url, init) => {
