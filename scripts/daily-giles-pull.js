@@ -7,6 +7,7 @@
 // midnight run failed), then waits for the new poll to finish so a failed sweep fails the Action.
 // Only the home store is pulled; Baton Rouge and Bergeron remain manual browser captures.
 
+import fs from 'node:fs';
 import { pathToFileURL } from 'node:url';
 
 export const TIME_ZONE = 'America/Chicago';
@@ -63,7 +64,7 @@ export function pulledToday(poll, now, timeZone = TIME_ZONE) {
   return poll.status === 'ok' && localDate(startedMs, timeZone) === localDate(now, timeZone);
 }
 
-async function readHealth(fetchImpl, healthUrl) {
+export async function readHealth(fetchImpl, healthUrl) {
   try {
     const response = await fetchImpl(healthUrl, { headers: { Accept: 'application/json' } });
     if (!response.ok) return null;
@@ -148,10 +149,20 @@ export async function runMidnightPull({
   return { ran: true, ok: true, status: response.status, body, poll: null };
 }
 
+export function writePullResult(result, filePath = process.env.GILES_PULL_RESULT_FILE) {
+  if (!filePath) return;
+  try {
+    fs.writeFileSync(filePath, JSON.stringify(result, null, 2));
+  } catch (error) {
+    console.error(`[daily-giles-pull] could not write result file: ${error.message}`);
+  }
+}
+
 async function main() {
   const force = process.argv.includes('--force') || process.env.FORCE_PULL === 'true';
   const waitForResult = !process.argv.includes('--no-wait');
   const result = await runMidnightPull({ force, waitForResult });
+  writePullResult(result);
   if (!result.ran) {
     console.log(`[daily-giles-pull] skipped: ${result.reason}`);
     return;
@@ -183,6 +194,7 @@ async function main() {
 const isDirectRun = process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href;
 if (isDirectRun) {
   main().catch((error) => {
+    writePullResult({ ran: true, ok: false, error: error.message });
     console.error(`[daily-giles-pull] failed: ${error.stack || error.message}`);
     process.exitCode = 1;
   });

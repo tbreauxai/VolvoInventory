@@ -15,6 +15,7 @@ on:
 
 permissions:
   contents: read
+  issues: write
 
 jobs:
   pull-giles:
@@ -27,4 +28,11 @@ jobs:
       - name: Start the Giles sweep
         env:
           FORCE_PULL: ${{ inputs.force }}
+          GILES_PULL_RESULT_FILE: ${{ runner.temp }}/giles-pull-result.json
         run: node scripts/daily-giles-pull.js
+      - name: Alert on failed final sweep
+        if: failure()
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GILES_PULL_RESULT_FILE: ${{ runner.temp }}/giles-pull-result.json
+        run: node scripts/alert-giles-failure.js

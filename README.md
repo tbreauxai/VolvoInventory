@@ -669,6 +669,16 @@ Run the workflow manually from the GitHub Actions tab (enable `force` to pull ou
 window), or run `node scripts/daily-giles-pull.js --force` locally (`--no-wait` returns after the
 sweep starts).
 
+If the midnight sweep and its 01:00 retry both fail, the workflow opens a GitHub issue titled
+`Giles midnight sweep failed — YYYY-MM-DD`, assigned to the repository owner (`tbreauxai`), with
+the poll error and a link to the failed run. GitHub sends the issue assignment and @mention to
+your normal notifications (email and the GitHub mobile app), so you do not have to watch the
+Actions tab. A midnight failure that the 01:00 retry fixes does not open an issue. A manual
+workflow run that fails also opens an issue. If an open issue for that date already exists, the
+workflow does not open a second one. The issue uses the workflow's built-in `GITHUB_TOKEN`
+(`issues: write`); no extra secret is needed. Turn on GitHub issue notifications if you have
+them off.
+
 ### Capturing a competitor page
 
 `POST /api/capture?site=<capture store>` accepts the HTML of a listing page and writes it to
@@ -740,6 +750,7 @@ public/                 dashboard (no build step) and offline service worker
 cloudflare/             D1 schema, site migrations, the Pages sweep/capture and shared read helpers
 scripts/capture.js      posts browser-saved competitor pages to /api/capture
 scripts/daily-giles-pull.js  GitHub Actions entry that starts the Giles sweep at midnight Central Time
+scripts/alert-giles-failure.js  opens a GitHub alert issue when the final Giles sweep fails
 .github/workflows/      scheduled workflows (daily-giles-pull.yml)
 functions/api/          Pages Functions serving the dashboard API from D1
 extension/              Manifest V3 extension (load unpacked)

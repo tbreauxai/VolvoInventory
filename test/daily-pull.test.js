@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import test from 'node:test';
 
 import {
@@ -11,7 +13,14 @@ import {
   localHour,
   pulledToday,
   runMidnightPull,
+  writePullResult,
 } from '../scripts/daily-giles-pull.js';
+import {
+  buildAlertIssue,
+  readPullResult,
+  runAlert,
+  shouldAlert,
+} from '../scripts/alert-giles-failure.js';
 
 function jsonResponse(body, status = 200) {
   return new Response(JSON.stringify(body), {
@@ -199,14 +208,254 @@ test('midnight pull handles HTTP errors, conflicts, force, and timeouts', async 
   assert.match(timedOut.error, /did not finish/);
 });
 
+test('alert waits for the final retry and skips a day that already succeeded', async () => {
+  assert.equal(shouldAlert({ eventName: 'schedule', now: '2026-01-15T06:30:00Z' }), false);
+  assert.equal(shouldAlert({ eventName: 'schedule', now: '2026-01-15T07:05:00Z' }), true);
+  assert.equal(shouldAlert({ eventName: 'schedule', now: '2026-01-15T08:05:00Z' }), true);
+  assert.equal(shouldAlert({ eventName: 'workflow_dispatch', now: '2026-01-15T18:00:00Z' }), true);
+
+  const calls = [];
+  const fetchImpl = async (url) => {
+    calls.push(url);
+    return jsonResponse({
+      poll: {
+        id: 10,
+        status: 'ok',
+        startedAt: '2026-01-15T06:05:00Z',
+        finishedAt: '2026-01-15T06:05:10Z',
+      },
+    });
+  };
+
+  const pending = await runAlert({
+    now: '2026-01-15T06:30:00Z',
+    eventName: 'schedule',
+    token: 'test-token',
+    repo: 'tbreauxai/VolvoInventory',
+    owner: 'tbreauxai',
+    fetchImpl,
+  });
+  assert.equal(pending.sent, false);
+  assert.equal(pending.reason, 'retry-pending');
+  assert.equal(calls.length, 0);
+
+  const done = await runAlert({
+    now: '2026-01-15T07:05:00Z',
+    eventName: 'schedule',
+    token: 'test-token',
+    repo: 'tbreauxai/VolvoInventory',
+    owner: 'tbreauxai',
+    fetchImpl,
+  });
+  assert.equal(done.sent, false);
+  assert.equal(done.reason, 'already-pulled-today');
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0], HEALTH_URL);
+});
+
+test('alert still fires when the final sweep timed out with a fresh running poll', async () => {
+  const calls = [];
+  const fetchImpl = async (url, init) => {
+    calls.push({ url, init });
+    if (url === HEALTH_URL) {
+      return jsonResponse({
+        poll: { id: 97, status: 'running', startedAt: '2026-01-15T07:03:00Z' },
+      });
+    }
+    if (init?.method === 'POST') return jsonResponse({ number: 44 }, 201);
+    return jsonResponse([]);
+  };
+
+  const result = await runAlert({
+    now: '2026-01-15T07:05:00Z',
+    eventName: 'schedule',
+    token: 'test-token',
+    repo: 'tbreauxai/VolvoInventory',
+    owner: 'tbreauxai',
+    fetchImpl,
+  });
+  assert.equal(result.sent, true);
+  assert.equal(result.issue.number, 44);
+  assert.equal(calls.filter((call) => call.init?.method === 'POST').length, 1);
+});
+
+test('alert opens one issue for a final scheduled failure with the poll error and run link', async () => {
+  const calls = [];
+  const fetchImpl = async (url, init) => {
+    calls.push({ url, init });
+    if (url === HEALTH_URL) {
+      return jsonResponse({
+        poll: {
+          id: 97,
+          status: 'failed',
+          startedAt: '2026-01-15T07:00:05Z',
+          error: 'Scrape failed: 0 vehicles',
+        },
+      });
+    }
+    if (init?.method === 'POST') {
+      return jsonResponse(
+        { number: 42, html_url: 'https://github.com/tbreauxai/VolvoInventory/issues/42' },
+        201,
+      );
+    }
+    return jsonResponse([]);
+  };
+
+  const result = await runAlert({
+    now: '2026-01-15T07:05:00Z',
+    eventName: 'schedule',
+    token: 'test-token',
+    repo: 'tbreauxai/VolvoInventory',
+    owner: 'tbreauxai',
+    runUrl: 'https://github.com/tbreauxai/VolvoInventory/actions/runs/123',
+    fetchImpl,
+  });
+  assert.equal(result.sent, true);
+  assert.equal(result.issue.number, 42);
+  assert.equal(calls.length, 3);
+  assert.equal(calls[0].url, HEALTH_URL);
+  assert.equal(
+    calls[1].url,
+    'https://api.github.com/repos/tbreauxai/VolvoInventory/issues?state=open&per_page=100',
+  );
+  assert.equal(calls[1].init.headers.Authorization, 'Bearer test-token');
+  assert.equal(calls[2].url, 'https://api.github.com/repos/tbreauxai/VolvoInventory/issues');
+  assert.equal(calls[2].init.method, 'POST');
+  const issue = JSON.parse(calls[2].init.body);
+  assert.equal(issue.title, 'Giles midnight sweep failed — 2026-01-15');
+  assert.deepEqual(issue.assignees, ['tbreauxai']);
+  assert.match(issue.body, /final retry at 01:00 Central Time/);
+  assert.match(issue.body, /Scrape failed: 0 vehicles/);
+  assert.match(issue.body, /#97 \(failed\)/);
+  assert.match(issue.body, /actions\/runs\/123/);
+  assert.match(issue.body, /@tbreauxai/);
+});
+
+test('alert sends for a manual failure when health is down and skips an open duplicate', async () => {
+  const calls = [];
+  const fetchImpl = async (url, init) => {
+    calls.push({ url, init });
+    if (url === HEALTH_URL) throw new Error('network down');
+    if (init?.method === 'POST') {
+      return jsonResponse(
+        { number: 43, html_url: 'https://github.com/tbreauxai/VolvoInventory/issues/43' },
+        201,
+      );
+    }
+    return jsonResponse([]);
+  };
+
+  const sent = await runAlert({
+    now: '2026-01-15T18:00:00Z',
+    eventName: 'workflow_dispatch',
+    token: 'test-token',
+    repo: 'tbreauxai/VolvoInventory',
+    owner: 'tbreauxai',
+    fetchImpl,
+  });
+  assert.equal(sent.sent, true);
+  assert.equal(sent.issue.number, 43);
+  const issue = JSON.parse(calls.at(-1).init.body);
+  assert.match(issue.body, /manual workflow run/);
+  assert.match(issue.body, /The midnight pull did not finish/);
+
+  const duplicateCalls = [];
+  const duplicateFetch = async (url, init) => {
+    duplicateCalls.push({ url, init });
+    if (url === HEALTH_URL) {
+      return jsonResponse({
+        poll: { id: 97, status: 'failed', startedAt: '2026-01-15T18:00:00Z', error: 'boom' },
+      });
+    }
+    return jsonResponse([
+      { number: 42, title: 'Giles midnight sweep failed — 2026-01-15' },
+    ]);
+  };
+  const duplicate = await runAlert({
+    now: '2026-01-15T18:05:00Z',
+    eventName: 'workflow_dispatch',
+    token: 'test-token',
+    repo: 'tbreauxai/VolvoInventory',
+    owner: 'tbreauxai',
+    fetchImpl: duplicateFetch,
+  });
+  assert.equal(duplicate.sent, false);
+  assert.equal(duplicate.reason, 'already-open');
+  assert.equal(duplicateCalls.filter((call) => call.init?.method === 'POST').length, 0);
+});
+
+test('alert reports GitHub API errors and missing credentials', async () => {
+  const missing = await runAlert({ now: '2026-01-15T07:05:00Z', eventName: 'schedule' });
+  assert.equal(missing.sent, false);
+  assert.equal(missing.reason, 'missing-token');
+
+  const fetchImpl = async (url, init) => {
+    if (url === HEALTH_URL) {
+      return jsonResponse({ poll: { id: 97, status: 'failed', startedAt: '2026-01-15T07:00:00Z' } });
+    }
+    if (init?.method === 'POST') {
+      return jsonResponse({ message: 'Resource not accessible by integration' }, 403);
+    }
+    return jsonResponse([]);
+  };
+  const failed = await runAlert({
+    now: '2026-01-15T07:05:00Z',
+    eventName: 'schedule',
+    token: 'test-token',
+    repo: 'tbreauxai/VolvoInventory',
+    owner: 'tbreauxai',
+    fetchImpl,
+  });
+  assert.equal(failed.sent, false);
+  assert.equal(failed.reason, 'github-error');
+  assert.equal(failed.status, 403);
+  assert.match(failed.error, /Resource not accessible/);
+});
+
+test('pull result file carries failure details to the alert step', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'giles-pull-'));
+  const file = path.join(dir, 'result.json');
+  try {
+    const result = {
+      ran: true,
+      ok: false,
+      status: 202,
+      poll: { id: 97, status: 'failed', error: 'Scrape failed: 0 vehicles' },
+    };
+    writePullResult(result, file);
+    assert.deepEqual(readPullResult(file), result);
+    assert.equal(readPullResult(path.join(dir, 'missing.json')), null);
+    assert.equal(readPullResult(''), null);
+    writePullResult(result, '');
+
+    const issue = buildAlertIssue({
+      now: '2026-01-15T07:05:00Z',
+      owner: 'tbreauxai',
+      result: { status: 500, error: 'sweep did not finish before the timeout' },
+    });
+    assert.match(issue.body, /sweep did not finish before the timeout/);
+    assert.match(issue.body, /Sweep response status: 500/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('workflow runs the three UTC hours, calls the script, and never touches competitor stores', () => {
   const workflow = fs.readFileSync('.github/workflows/daily-giles-pull.yml', 'utf8');
   const source = fs.readFileSync('scripts/daily-giles-pull.js', 'utf8');
+  const alertSource = fs.readFileSync('scripts/alert-giles-failure.js', 'utf8');
   assert.match(workflow, /cron:\s*'0 5,6,7 \* \* \*'/);
   assert.match(workflow, /node scripts\/daily-giles-pull\.js/);
   assert.match(workflow, /workflow_dispatch:/);
+  assert.match(workflow, /issues:\s*write/);
+  assert.match(workflow, /if:\s*failure\(\)/);
+  assert.match(workflow, /node scripts\/alert-giles-failure\.js/);
+  assert.match(workflow, /GITHUB_TOKEN:\s*\$\{\{\s*secrets\.GITHUB_TOKEN\s*\}\}/);
+  assert.match(workflow, /GILES_PULL_RESULT_FILE:/);
   assert.match(source, /https:\/\/volvo-inventory\.pages\.dev\/api\/sweep\?site=giles/);
   assert.match(source, /https:\/\/volvo-inventory\.pages\.dev\/api\/health\?site=giles/);
   assert.doesNotMatch(source, /\/api\/capture/);
   assert.doesNotMatch(source, /site=(?!giles\b)/);
+  assert.doesNotMatch(alertSource, /baton|bergeron/i);
 });
