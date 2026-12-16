@@ -2,9 +2,10 @@
 // Opens a GitHub issue assigned to the repository owner when the Giles sweep fails for good.
 //
 // A scheduled failure at midnight is retried at 01:00 Central Time, so it does not alert.
-// A scheduled failure at or after 01:00, or a manual workflow run that fails, opens an issue
-// with the poll error and the failed run link. GitHub sends the owner the usual issue
-// notification (email and the GitHub mobile app), so nobody has to watch the Actions tab.
+// A scheduled failure at or after 01:00, a failed 02:00 check for a missing sweep, or a manual
+// workflow run that fails opens an issue with the poll error and the failed run link. GitHub
+// sends the owner the usual issue notification (email and the GitHub mobile app), so nobody
+// has to watch the Actions tab.
 
 import fs from 'node:fs';
 import { pathToFileURL } from 'node:url';
@@ -13,8 +14,8 @@ import {
   TIME_ZONE,
   localDate,
   localHour,
-  pulledToday,
   readHealth,
+  sweepSucceededToday,
 } from './daily-giles-pull.js';
 
 export const FINAL_ATTEMPT_LOCAL_HOUR = 1;
@@ -23,10 +24,6 @@ export const DASHBOARD_URL = 'https://volvo-inventory.pages.dev/';
 export function shouldAlert({ eventName = 'schedule', now = new Date(), timeZone = TIME_ZONE } = {}) {
   if (eventName === 'workflow_dispatch') return true;
   return localHour(now, timeZone) >= FINAL_ATTEMPT_LOCAL_HOUR;
-}
-
-export function sweepSucceededToday(poll, now = new Date(), timeZone = TIME_ZONE) {
-  return poll?.status === 'ok' && pulledToday(poll, now, timeZone);
 }
 
 export function readPullResult(filePath) {
@@ -62,13 +59,17 @@ export function buildAlertIssue({
 
   if (eventName === 'workflow_dispatch') {
     lines.push('- Attempt: manual workflow run');
+  } else if (result?.reason === 'not-pulled-today') {
+    lines.push('- Attempt: end-of-window check at 02:00 Central Time');
   } else if (hour === FINAL_ATTEMPT_LOCAL_HOUR) {
     lines.push('- Attempt: final retry at 01:00 Central Time');
   } else {
     lines.push(`- Attempt: scheduled run at ${String(hour).padStart(2, '0')}:00 Central Time`);
   }
   if (error) lines.push(`- Error: ${cleanText(error)}`);
-  if (result?.status != null) lines.push(`- Sweep response status: ${result.status}`);
+  if (Number.isFinite(result?.status) && result.status >= 400 && result.status !== 409) {
+    lines.push(`- Sweep HTTP status: ${result.status}`);
+  }
   if (poll && poll.id != null) {
     lines.push(`- Latest Giles poll: #${poll.id} (${poll.status ?? 'unknown'})`);
     if (poll.error && poll.error !== error) {
@@ -78,11 +79,19 @@ export function buildAlertIssue({
   if (runUrl) lines.push(`- Failed run: ${runUrl}`);
   lines.push(`- Dashboard: ${DASHBOARD_URL}`);
   lines.push('');
-  lines.push(
-    eventName === 'workflow_dispatch'
-      ? 'The manual Giles sweep did not finish. Open the failed run for the log, then check the Giles sweep or the hosted API.'
-      : 'The midnight pull did not finish. Open the failed run for the log, then check the Giles sweep or the hosted API.',
-  );
+  if (eventName === 'workflow_dispatch') {
+    lines.push(
+      'The manual Giles sweep did not finish. Open the failed run for the log, then check the Giles sweep or the hosted API.',
+    );
+  } else if (result?.reason === 'not-pulled-today') {
+    lines.push(
+      "Today's Giles sweep has not succeeded. Open the failed run for the log, then check the Giles sweep or the hosted API.",
+    );
+  } else {
+    lines.push(
+      'The midnight pull did not finish. Open the failed run for the log, then check the Giles sweep or the hosted API.',
+    );
+  }
   if (owner) lines.push('', `@${owner}`);
 
   return {
@@ -191,7 +200,7 @@ export async function runAlert({
 
   const result = readPullResult(resultFile);
   const health = await readHealth(fetchImpl, healthUrl);
-  if (sweepSucceededToday(health?.poll, now, timeZone)) {
+  if (eventName !== 'workflow_dispatch' && sweepSucceededToday(health?.poll, now, timeZone)) {
     return { sent: false, reason: 'already-pulled-today', poll: health.poll };
   }
 

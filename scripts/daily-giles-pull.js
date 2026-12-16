@@ -1,10 +1,11 @@
 #!/usr/bin/env node
 // Starts the daily Giles sweep on the hosted dashboard.
 //
-// GitHub Actions calls this at 05:00, 06:00 and 07:00 UTC. Depending on daylight saving time,
-// two of those runs land at 00:00 and 01:00 Central Time. This script only acts during that
-// window, skips when a sweep already succeeded today (so the second hour is a no-op unless the
-// midnight run failed), then waits for the new poll to finish so a failed sweep fails the Action.
+// GitHub Actions calls this at 05:00, 06:00, 07:00 and 08:00 UTC. Depending on daylight saving
+// time, runs land at 00:00 and 01:00 Central Time: this script pulls during that window, skips
+// when a sweep already succeeded today (so the second hour is a no-op unless the midnight run
+// failed), and waits for the new poll to finish so a failed sweep fails the Action. The run at
+// 02:00 Central Time only checks that today's poll succeeded, so a missed retry still alerts.
 // Only the home store is pulled; Baton Rouge and Bergeron remain manual browser captures.
 
 import fs from 'node:fs';
@@ -14,6 +15,7 @@ export const TIME_ZONE = 'America/Chicago';
 export const SWEEP_URL = 'https://volvo-inventory.pages.dev/api/sweep?site=giles';
 export const HEALTH_URL = 'https://volvo-inventory.pages.dev/api/health?site=giles';
 export const RETRY_WINDOW_HOURS = [0, 1];
+export const VERIFY_LOCAL_HOUR = 2;
 const STALE_RUNNING_MS = 15 * 60 * 1000;
 const DEFAULT_TIMEOUT_MS = 120000;
 const DEFAULT_POLL_INTERVAL_MS = 3000;
@@ -64,6 +66,10 @@ export function pulledToday(poll, now, timeZone = TIME_ZONE) {
   return poll.status === 'ok' && localDate(startedMs, timeZone) === localDate(now, timeZone);
 }
 
+export function sweepSucceededToday(poll, now, timeZone = TIME_ZONE) {
+  return poll?.status === 'ok' && pulledToday(poll, now, timeZone);
+}
+
 export async function readHealth(fetchImpl, healthUrl) {
   try {
     const response = await fetchImpl(healthUrl, { headers: { Accept: 'application/json' } });
@@ -100,6 +106,19 @@ export async function runMidnightPull({
   sleepImpl = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
 } = {}) {
   if (!force && !isPullWindow(now, timeZone)) {
+    if (localHour(now, timeZone) === VERIFY_LOCAL_HOUR) {
+      const health = await readHealth(fetchImpl, healthUrl);
+      if (sweepSucceededToday(health?.poll, now, timeZone)) {
+        return { ran: false, ok: true, reason: 'verified-today', poll: health.poll };
+      }
+      return {
+        ran: false,
+        ok: false,
+        reason: 'not-pulled-today',
+        poll: health?.poll ?? null,
+        error: health?.poll?.error ?? "today's Giles sweep has not succeeded",
+      };
+    }
     return { ran: false, reason: 'outside-midnight-window' };
   }
 
@@ -164,6 +183,24 @@ async function main() {
   const result = await runMidnightPull({ force, waitForResult });
   writePullResult(result);
   if (!result.ran) {
+    if (result.ok === false) {
+      console.error(
+        '[daily-giles-pull] Giles sweep not confirmed',
+        JSON.stringify({
+          reason: result.reason,
+          error: result.error ?? result.poll?.error ?? null,
+          poll: result.poll
+            ? { id: result.poll.id, status: result.poll.status, error: result.poll.error }
+            : null,
+        }),
+      );
+      process.exitCode = 1;
+      return;
+    }
+    if (result.reason === 'verified-today') {
+      console.log("[daily-giles-pull] verified: today's Giles sweep is ok");
+      return;
+    }
     console.log(`[daily-giles-pull] skipped: ${result.reason}`);
     return;
   }

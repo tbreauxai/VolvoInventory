@@ -655,21 +655,24 @@ Limits of the static deployment, by design:
 
 Cloudflare Pages cannot run a timer itself, and the Cloudflare account has no free Cron Trigger
 slots left. The repository therefore schedules the pull with GitHub Actions:
-`.github/workflows/daily-giles-pull.yml` runs at 05:00, 06:00 and 07:00 UTC and executes
-`scripts/daily-giles-pull.js`. The script only acts during 00:00–01:59 Central Time
+`.github/workflows/daily-giles-pull.yml` runs at 05:00, 06:00, 07:00 and 08:00 UTC and executes
+`scripts/daily-giles-pull.js`. The script only pulls during 00:00–01:59 Central Time
 (`America/Chicago`), so the pull stays at local midnight through daylight saving time. It checks
 `GET /api/health?site=giles` first: if a sweep already succeeded today it skips, and if the latest
 poll failed it tries again. Otherwise it calls
 `POST https://volvo-inventory.pages.dev/api/sweep?site=giles` and waits for that poll to finish, so
-a failed sweep fails the Action. Only Giles is pulled; Baton Rouge and Bergeron remain manual
-browser captures. Chrome and the local watcher do not need to be open. The local watcher keeps its
-own 20-minute schedule.
+a failed sweep fails the Action. One run lands at 02:00 Central Time and only checks that today's
+Giles poll is `ok`; if it is not, that run fails so the alert below still opens when the 01:00
+retry never ran. Only Giles is pulled; Baton Rouge and Bergeron remain manual browser captures.
+Chrome and the local watcher do not need to be open. The local watcher keeps its own 20-minute
+schedule.
 
 Run the workflow manually from the GitHub Actions tab (enable `force` to pull outside the midnight
 window), or run `node scripts/daily-giles-pull.js --force` locally (`--no-wait` returns after the
 sweep starts).
 
-If the midnight sweep and its 01:00 retry both fail, the workflow opens a GitHub issue titled
+If the midnight sweep is still not `ok` after its 01:00 retry, or the 02:00 check finds no
+successful sweep today, the workflow opens a GitHub issue titled
 `Giles midnight sweep failed — YYYY-MM-DD`, assigned to the repository owner (`tbreauxai`), with
 the poll error and a link to the failed run. GitHub sends the issue assignment and @mention to
 your normal notifications (email and the GitHub mobile app), so you do not have to watch the

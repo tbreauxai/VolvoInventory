@@ -435,17 +435,89 @@ test('pull result file carries failure details to the alert step', () => {
       result: { status: 500, error: 'sweep did not finish before the timeout' },
     });
     assert.match(issue.body, /sweep did not finish before the timeout/);
-    assert.match(issue.body, /Sweep response status: 500/);
+    assert.match(issue.body, /Sweep HTTP status: 500/);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
 
-test('workflow runs the three UTC hours, calls the script, and never touches competitor stores', () => {
+test('end-of-window check fails today without a successful sweep and passes when it is ok', async () => {
+  const failedCalls = [];
+  const failed = await runMidnightPull({
+    now: '2026-01-15T08:00:00Z', // 02:00 CST
+    fetchImpl: async (url) => {
+      failedCalls.push(url);
+      return jsonResponse({
+        poll: {
+          id: 97,
+          status: 'failed',
+          startedAt: '2026-01-15T06:00:00Z',
+          error: 'incomplete sweep',
+        },
+      });
+    },
+    sleepImpl: noSleep,
+  });
+  assert.equal(failed.ran, false);
+  assert.equal(failed.ok, false);
+  assert.equal(failed.reason, 'not-pulled-today');
+  assert.equal(failed.poll.id, 97);
+  assert.equal(failedCalls.length, 1);
+  assert.equal(failedCalls[0], HEALTH_URL);
+
+  const okCalls = [];
+  const ok = await runMidnightPull({
+    now: '2026-07-15T07:00:00Z', // 02:00 CDT
+    fetchImpl: async (url) => {
+      okCalls.push(url);
+      return jsonResponse({
+        poll: { id: 98, status: 'ok', startedAt: '2026-07-15T05:00:00Z' },
+      });
+    },
+    sleepImpl: noSleep,
+  });
+  assert.equal(ok.ran, false);
+  assert.equal(ok.ok, true);
+  assert.equal(ok.reason, 'verified-today');
+  assert.equal(okCalls.length, 1);
+  assert.equal(okCalls[0], HEALTH_URL);
+
+  const issue = buildAlertIssue({ now: '2026-01-15T08:00:00Z', owner: 'tbreauxai', result: failed });
+  assert.match(issue.body, /end-of-window check at 02:00 Central Time/);
+  assert.match(issue.body, /Today's Giles sweep has not succeeded/);
+  assert.match(issue.body, /#97 \(failed\)/);
+});
+
+test('manual failure alerts even when today already had a successful sweep', async () => {
+  const calls = [];
+  const fetchImpl = async (url, init) => {
+    calls.push({ url, init });
+    if (url === HEALTH_URL) {
+      return jsonResponse({
+        poll: { id: 10, status: 'ok', startedAt: '2026-01-15T06:05:00Z' },
+      });
+    }
+    if (init?.method === 'POST') return jsonResponse({ number: 45 }, 201);
+    return jsonResponse([]);
+  };
+  const result = await runAlert({
+    now: '2026-01-15T18:05:00Z',
+    eventName: 'workflow_dispatch',
+    token: 'test-token',
+    repo: 'tbreauxai/VolvoInventory',
+    owner: 'tbreauxai',
+    fetchImpl,
+  });
+  assert.equal(result.sent, true);
+  assert.equal(result.issue.number, 45);
+  assert.equal(calls.filter((call) => call.init?.method === 'POST').length, 1);
+});
+
+test('workflow runs the four UTC hours, calls the script, and never touches competitor stores', () => {
   const workflow = fs.readFileSync('.github/workflows/daily-giles-pull.yml', 'utf8');
   const source = fs.readFileSync('scripts/daily-giles-pull.js', 'utf8');
   const alertSource = fs.readFileSync('scripts/alert-giles-failure.js', 'utf8');
-  assert.match(workflow, /cron:\s*'0 5,6,7 \* \* \*'/);
+  assert.match(workflow, /cron:\s*'0 5,6,7,8 \* \* \*'/);
   assert.match(workflow, /node scripts\/daily-giles-pull\.js/);
   assert.match(workflow, /workflow_dispatch:/);
   assert.match(workflow, /issues:\s*write/);
