@@ -651,6 +651,24 @@ Limits of the static deployment, by design:
   and `/api/health` reports `scheduler`/`politeness` as `null`. Everything else — inventory
   groups, price history, days on lot, seen/dismissed state, CSV — is served from D1.
 
+### Daily automatic Giles pull (GitHub Actions schedule)
+
+Cloudflare Pages cannot run a timer itself, and the Cloudflare account has no free Cron Trigger
+slots left. The repository therefore schedules the pull with GitHub Actions:
+`.github/workflows/daily-giles-pull.yml` runs at 05:00, 06:00 and 07:00 UTC and executes
+`scripts/daily-giles-pull.js`. The script only acts during 00:00–01:59 Central Time
+(`America/Chicago`), so the pull stays at local midnight through daylight saving time. It checks
+`GET /api/health?site=giles` first: if a sweep already succeeded today it skips, and if the latest
+poll failed it tries again. Otherwise it calls
+`POST https://volvo-inventory.pages.dev/api/sweep?site=giles` and waits for that poll to finish, so
+a failed sweep fails the Action. Only Giles is pulled; Baton Rouge and Bergeron remain manual
+browser captures. Chrome and the local watcher do not need to be open. The local watcher keeps its
+own 20-minute schedule.
+
+Run the workflow manually from the GitHub Actions tab (enable `force` to pull outside the midnight
+window), or run `node scripts/daily-giles-pull.js --force` locally (`--no-wait` returns after the
+sweep starts).
+
 ### Capturing a competitor page
 
 `POST /api/capture?site=<capture store>` accepts the HTML of a listing page and writes it to
@@ -721,6 +739,8 @@ src/server.js           JSON API + dashboard + raw HTML viewer
 public/                 dashboard (no build step) and offline service worker
 cloudflare/             D1 schema, site migrations, the Pages sweep/capture and shared read helpers
 scripts/capture.js      posts browser-saved competitor pages to /api/capture
+scripts/daily-giles-pull.js  GitHub Actions entry that starts the Giles sweep at midnight Central Time
+.github/workflows/      scheduled workflows (daily-giles-pull.yml)
 functions/api/          Pages Functions serving the dashboard API from D1
 extension/              Manifest V3 extension (load unpacked)
 deploy/                 systemd unit, launchd agent and newsyslog rule for running as a service
