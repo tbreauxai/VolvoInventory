@@ -1,30 +1,24 @@
 #!/usr/bin/env node
-// Opens a GitHub issue assigned to the repository owner when the Giles sweep fails for good.
+// Opens a GitHub issue assigned to the repository owner when the Giles sweep fails.
 //
-// A scheduled failure at midnight is retried at 01:00 Central Time, so it does not alert.
-// A scheduled failure at or after 01:00, a failed 02:00 check for a missing sweep, or a manual
-// workflow run that fails opens an issue with the poll error and the failed run link. GitHub
-// sends the owner the usual issue notification (email and the GitHub mobile app), so nobody
-// has to watch the Actions tab.
+// Any failed scheduled run or manual workflow run opens one issue per Central Time date with
+// the poll error and the failed run link. GitHub can deliver only one scheduled run a day, so
+// waiting for a retry could hide a failure; the later retry still runs and a successful sweep
+// keeps the dashboard current. GitHub sends the owner the usual issue notification (email and
+// the GitHub mobile app), so nobody has to watch the Actions tab.
 
 import fs from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import {
   HEALTH_URL,
   TIME_ZONE,
+  localClock,
   localDate,
-  localHour,
   readHealth,
   sweepSucceededToday,
 } from './daily-giles-pull.js';
 
-export const FINAL_ATTEMPT_LOCAL_HOUR = 1;
 export const DASHBOARD_URL = 'https://volvo-inventory.pages.dev/';
-
-export function shouldAlert({ eventName = 'schedule', now = new Date(), timeZone = TIME_ZONE } = {}) {
-  if (eventName === 'workflow_dispatch') return true;
-  return localHour(now, timeZone) >= FINAL_ATTEMPT_LOCAL_HOUR;
-}
 
 export function readPullResult(filePath) {
   if (!filePath) return null;
@@ -50,7 +44,6 @@ export function buildAlertIssue({
   runUrl = null,
 } = {}) {
   const date = localDate(now, timeZone);
-  const hour = localHour(now, timeZone);
   const poll = result?.poll ?? health?.poll ?? null;
   const error =
     result?.error ?? result?.poll?.error ?? result?.body?.error ?? health?.poll?.error ?? null;
@@ -59,12 +52,8 @@ export function buildAlertIssue({
 
   if (eventName === 'workflow_dispatch') {
     lines.push('- Attempt: manual workflow run');
-  } else if (result?.reason === 'not-pulled-today') {
-    lines.push('- Attempt: end-of-window check at 02:00 Central Time');
-  } else if (hour === FINAL_ATTEMPT_LOCAL_HOUR) {
-    lines.push('- Attempt: final retry at 01:00 Central Time');
   } else {
-    lines.push(`- Attempt: scheduled run at ${String(hour).padStart(2, '0')}:00 Central Time`);
+    lines.push(`- Attempt: scheduled run at ${localClock(now, timeZone)} Central Time`);
   }
   if (error) lines.push(`- Error: ${cleanText(error)}`);
   if (Number.isFinite(result?.status) && result.status >= 400 && result.status !== 409) {
@@ -83,13 +72,9 @@ export function buildAlertIssue({
     lines.push(
       'The manual Giles sweep did not finish. Open the failed run for the log, then check the Giles sweep or the hosted API.',
     );
-  } else if (result?.reason === 'not-pulled-today') {
-    lines.push(
-      "Today's Giles sweep has not succeeded. Open the failed run for the log, then check the Giles sweep or the hosted API.",
-    );
   } else {
     lines.push(
-      'The midnight pull did not finish. Open the failed run for the log, then check the Giles sweep or the hosted API.',
+      "Today's Giles sweep failed or did not finish. Open the failed run for the log, then check the Giles sweep or the hosted API.",
     );
   }
   if (owner) lines.push('', `@${owner}`);
@@ -192,9 +177,6 @@ export async function runAlert({
   fetchImpl = (input, init) => fetch(input, init),
   timeZone = TIME_ZONE,
 } = {}) {
-  if (!shouldAlert({ eventName, now, timeZone })) {
-    return { sent: false, reason: 'retry-pending' };
-  }
   if (!token) return { sent: false, reason: 'missing-token' };
   if (!repo || !owner) return { sent: false, reason: 'missing-repository' };
 
@@ -245,11 +227,7 @@ async function main() {
     );
     return;
   }
-  if (
-    outcome.reason === 'retry-pending' ||
-    outcome.reason === 'already-pulled-today' ||
-    outcome.reason === 'already-open'
-  ) {
+  if (outcome.reason === 'already-pulled-today' || outcome.reason === 'already-open') {
     console.log(`[giles-alert] skipped: ${outcome.reason}`);
     return;
   }

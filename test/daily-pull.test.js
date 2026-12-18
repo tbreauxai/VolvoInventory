@@ -9,6 +9,7 @@ import {
   SWEEP_URL,
   isLocalMidnight,
   isPullWindow,
+  localClock,
   localDate,
   localHour,
   pulledToday,
@@ -19,7 +20,6 @@ import {
   buildAlertIssue,
   readPullResult,
   runAlert,
-  shouldAlert,
 } from '../scripts/alert-giles-failure.js';
 
 function jsonResponse(body, status = 200) {
@@ -47,6 +47,8 @@ test('midnight window follows Central Time in winter and summer', () => {
   assert.equal(isPullWindow('2026-07-15T05:00:00Z'), true);
   assert.equal(isPullWindow('2026-07-15T06:00:00Z'), true);
   assert.equal(isPullWindow('2026-07-15T07:00:00Z'), false);
+  assert.equal(localClock('2026-01-15T07:05:00Z'), '01:05');
+  assert.equal(localClock('2026-12-18T10:56:13Z'), '04:56');
 });
 
 test('pulledToday stops duplicate sweeps and allows a retry after a failure', () => {
@@ -75,7 +77,7 @@ test('pulledToday stops duplicate sweeps and allows a retry after a failure', ()
   );
 });
 
-test('midnight pull skips outside the window and when a sweep already succeeded today', async () => {
+test('midnight pull skips a day already pulled and verifies a late run without sweeping again', async () => {
   const calls = [];
   const fetchImpl = async (url, init) => {
     calls.push({ url, init });
@@ -84,14 +86,16 @@ test('midnight pull skips outside the window and when a sweep already succeeded 
     });
   };
 
-  const outside = await runMidnightPull({
-    now: '2026-01-15T12:00:00Z',
+  const late = await runMidnightPull({
+    now: '2026-01-15T12:00:00Z', // 06:00 CST
     fetchImpl,
     sleepImpl: noSleep,
   });
-  assert.equal(outside.ran, false);
-  assert.equal(outside.reason, 'outside-midnight-window');
-  assert.equal(calls.length, 0);
+  assert.equal(late.ran, false);
+  assert.equal(late.ok, true);
+  assert.equal(late.reason, 'verified-today');
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].url, HEALTH_URL);
 
   const duplicate = await runMidnightPull({
     now: '2026-01-15T07:00:00Z',
@@ -100,8 +104,53 @@ test('midnight pull skips outside the window and when a sweep already succeeded 
   });
   assert.equal(duplicate.ran, false);
   assert.equal(duplicate.reason, 'already-pulled-today');
-  assert.equal(calls.length, 1);
-  assert.equal(calls[0].url, HEALTH_URL);
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1].url, HEALTH_URL);
+});
+
+test('a delayed scheduled run catches up when today has no successful Giles sweep', async () => {
+  const calls = [];
+  let healthCalls = 0;
+  const fetchImpl = async (url, init) => {
+    calls.push({ url, init });
+    if (init?.method === 'POST') {
+      return jsonResponse({ ok: true, started: true, pollId: 102, siteId: 'giles' }, 202);
+    }
+    healthCalls += 1;
+    if (healthCalls === 1) {
+      return jsonResponse({
+        poll: {
+          id: 101,
+          status: 'ok',
+          startedAt: '2026-12-17T15:56:26.966Z',
+          finishedAt: '2026-12-17T15:56:35.401Z',
+        },
+      });
+    }
+    return jsonResponse({
+      poll: {
+        id: 102,
+        status: 'ok',
+        startedAt: '2026-12-18T10:56:20.000Z',
+        finishedAt: '2026-12-18T10:56:30.000Z',
+        vehiclesSeen: 90,
+      },
+    });
+  };
+
+  // Run 50280696953 was delivered at 10:56 UTC (04:56 CST) on 2026-12-18 and used to skip.
+  const result = await runMidnightPull({
+    now: '2026-12-18T10:56:13Z',
+    fetchImpl,
+    sleepImpl: noSleep,
+    timeoutMs: 1000,
+  });
+  assert.equal(result.ran, true);
+  assert.equal(result.ok, true);
+  assert.equal(result.poll.id, 102);
+  assert.equal(result.poll.vehiclesSeen, 90);
+  assert.equal(calls.filter((call) => call.init?.method === 'POST').length, 1);
+  assert.equal(calls.find((call) => call.init?.method === 'POST').url, SWEEP_URL);
 });
 
 test('midnight pull starts only the Giles sweep and waits for its result', async () => {
@@ -208,12 +257,7 @@ test('midnight pull handles HTTP errors, conflicts, force, and timeouts', async 
   assert.match(timedOut.error, /did not finish/);
 });
 
-test('alert waits for the final retry and skips a day that already succeeded', async () => {
-  assert.equal(shouldAlert({ eventName: 'schedule', now: '2026-01-15T06:30:00Z' }), false);
-  assert.equal(shouldAlert({ eventName: 'schedule', now: '2026-01-15T07:05:00Z' }), true);
-  assert.equal(shouldAlert({ eventName: 'schedule', now: '2026-01-15T08:05:00Z' }), true);
-  assert.equal(shouldAlert({ eventName: 'workflow_dispatch', now: '2026-01-15T18:00:00Z' }), true);
-
+test('alert skips a scheduled day that already succeeded', async () => {
   const calls = [];
   const fetchImpl = async (url) => {
     calls.push(url);
@@ -227,18 +271,6 @@ test('alert waits for the final retry and skips a day that already succeeded', a
     });
   };
 
-  const pending = await runAlert({
-    now: '2026-01-15T06:30:00Z',
-    eventName: 'schedule',
-    token: 'test-token',
-    repo: 'tbreauxai/VolvoInventory',
-    owner: 'tbreauxai',
-    fetchImpl,
-  });
-  assert.equal(pending.sent, false);
-  assert.equal(pending.reason, 'retry-pending');
-  assert.equal(calls.length, 0);
-
   const done = await runAlert({
     now: '2026-01-15T07:05:00Z',
     eventName: 'schedule',
@@ -251,6 +283,60 @@ test('alert waits for the final retry and skips a day that already succeeded', a
   assert.equal(done.reason, 'already-pulled-today');
   assert.equal(calls.length, 1);
   assert.equal(calls[0], HEALTH_URL);
+});
+
+test('a failed scheduled sweep alerts immediately, including a delayed or midnight run', async () => {
+  const mkFetch = (calls) => async (url, init) => {
+    calls.push({ url, init });
+    if (url === HEALTH_URL) {
+      return jsonResponse({
+        poll: {
+          id: 102,
+          status: 'failed',
+          startedAt: '2026-12-18T10:56:20Z',
+          error: 'incomplete sweep',
+        },
+      });
+    }
+    if (init?.method === 'POST') {
+      return jsonResponse(
+        { number: 46, html_url: 'https://github.com/tbreauxai/VolvoInventory/issues/46' },
+        201,
+      );
+    }
+    return jsonResponse([]);
+  };
+
+  const delayedCalls = [];
+  const delayed = await runAlert({
+    now: '2026-12-18T10:56:30Z', // 04:56 CST
+    eventName: 'schedule',
+    token: 'test-token',
+    repo: 'tbreauxai/VolvoInventory',
+    owner: 'tbreauxai',
+    fetchImpl: mkFetch(delayedCalls),
+  });
+  assert.equal(delayed.sent, true);
+  const delayedIssue = JSON.parse(delayedCalls.at(-1).init.body);
+  assert.match(delayedIssue.body, /scheduled run at 04:56 Central Time/);
+  assert.match(delayedIssue.body, /incomplete sweep/);
+  assert.match(delayedIssue.body, /#102 \(failed\)/);
+  assert.match(delayedIssue.body, /Today's Giles sweep failed or did not finish/);
+
+  const midnightCalls = [];
+  const midnight = await runAlert({
+    now: '2026-01-15T06:30:00Z', // 00:30 CST
+    eventName: 'schedule',
+    token: 'test-token',
+    repo: 'tbreauxai/VolvoInventory',
+    owner: 'tbreauxai',
+    fetchImpl: mkFetch(midnightCalls),
+  });
+  assert.equal(midnight.sent, true);
+  assert.match(
+    JSON.parse(midnightCalls.at(-1).init.body).body,
+    /scheduled run at 00:30 Central Time/,
+  );
 });
 
 test('alert still fires when the final sweep timed out with a fresh running poll', async () => {
@@ -325,7 +411,7 @@ test('alert opens one issue for a final scheduled failure with the poll error an
   const issue = JSON.parse(calls[2].init.body);
   assert.equal(issue.title, 'Giles midnight sweep failed — 2026-01-15');
   assert.deepEqual(issue.assignees, ['tbreauxai']);
-  assert.match(issue.body, /final retry at 01:00 Central Time/);
+  assert.match(issue.body, /scheduled run at 01:05 Central Time/);
   assert.match(issue.body, /Scrape failed: 0 vehicles/);
   assert.match(issue.body, /#97 \(failed\)/);
   assert.match(issue.body, /actions\/runs\/123/);
@@ -441,12 +527,16 @@ test('pull result file carries failure details to the alert step', () => {
   }
 });
 
-test('end-of-window check fails today without a successful sweep and passes when it is ok', async () => {
-  const failedCalls = [];
-  const failed = await runMidnightPull({
-    now: '2026-01-15T08:00:00Z', // 02:00 CST
-    fetchImpl: async (url) => {
-      failedCalls.push(url);
+test('a late scheduled run retries a failed poll and verifies when today is already ok', async () => {
+  const calls = [];
+  let healthCalls = 0;
+  const fetchImpl = async (url, init) => {
+    calls.push({ url, init });
+    if (init?.method === 'POST') {
+      return jsonResponse({ ok: true, started: true, pollId: 98, siteId: 'giles' }, 202);
+    }
+    healthCalls += 1;
+    if (healthCalls === 1) {
       return jsonResponse({
         poll: {
           id: 97,
@@ -455,15 +545,27 @@ test('end-of-window check fails today without a successful sweep and passes when
           error: 'incomplete sweep',
         },
       });
-    },
+    }
+    return jsonResponse({
+      poll: {
+        id: 98,
+        status: 'ok',
+        startedAt: '2026-01-15T08:00:10Z',
+        finishedAt: '2026-01-15T08:00:20Z',
+        vehiclesSeen: 90,
+      },
+    });
+  };
+  const retried = await runMidnightPull({
+    now: '2026-01-15T08:00:00Z', // 02:00 CST
+    fetchImpl,
     sleepImpl: noSleep,
+    timeoutMs: 1000,
   });
-  assert.equal(failed.ran, false);
-  assert.equal(failed.ok, false);
-  assert.equal(failed.reason, 'not-pulled-today');
-  assert.equal(failed.poll.id, 97);
-  assert.equal(failedCalls.length, 1);
-  assert.equal(failedCalls[0], HEALTH_URL);
+  assert.equal(retried.ran, true);
+  assert.equal(retried.ok, true);
+  assert.equal(retried.poll.id, 98);
+  assert.equal(calls.filter((call) => call.init?.method === 'POST').length, 1);
 
   const okCalls = [];
   const ok = await runMidnightPull({
@@ -482,10 +584,13 @@ test('end-of-window check fails today without a successful sweep and passes when
   assert.equal(okCalls.length, 1);
   assert.equal(okCalls[0], HEALTH_URL);
 
-  const issue = buildAlertIssue({ now: '2026-01-15T08:00:00Z', owner: 'tbreauxai', result: failed });
-  assert.match(issue.body, /end-of-window check at 02:00 Central Time/);
-  assert.match(issue.body, /Today's Giles sweep has not succeeded/);
-  assert.match(issue.body, /#97 \(failed\)/);
+  const issue = buildAlertIssue({
+    now: '2026-01-15T08:05:00Z',
+    owner: 'tbreauxai',
+    result: { ran: true, ok: false, poll: { id: 98, status: 'failed', error: 'incomplete sweep' } },
+  });
+  assert.match(issue.body, /scheduled run at 02:05 Central Time/);
+  assert.match(issue.body, /#98 \(failed\)/);
 });
 
 test('manual failure alerts even when today already had a successful sweep', async () => {
@@ -517,7 +622,7 @@ test('workflow runs the four UTC hours, calls the script, and never touches comp
   const workflow = fs.readFileSync('.github/workflows/daily-giles-pull.yml', 'utf8');
   const source = fs.readFileSync('scripts/daily-giles-pull.js', 'utf8');
   const alertSource = fs.readFileSync('scripts/alert-giles-failure.js', 'utf8');
-  assert.match(workflow, /cron:\s*'0 5,6,7,8 \* \* \*'/);
+  assert.match(workflow, /cron:\s*'17 5,6,7,8 \* \* \*'/);
   assert.match(workflow, /node scripts\/daily-giles-pull\.js/);
   assert.match(workflow, /workflow_dispatch:/);
   assert.match(workflow, /issues:\s*write/);
@@ -530,4 +635,16 @@ test('workflow runs the four UTC hours, calls the script, and never touches comp
   assert.doesNotMatch(source, /\/api\/capture/);
   assert.doesNotMatch(source, /site=(?!giles\b)/);
   assert.doesNotMatch(alertSource, /baton|bergeron/i);
+});
+
+test('dashboard shows the last sweep time in the Last sweep stat, not the page count', () => {
+  const html = fs.readFileSync('public/dashboard.html', 'utf8');
+  const js = fs.readFileSync('public/dashboard.js', 'utf8');
+  assert.match(html, /<dt>Last sweep<\/dt>\s*<dd id="statLastSweep">/);
+  assert.doesNotMatch(html, /id="statPages"/);
+  assert.match(js, /api\(withSite\('\/api\/health'\)\)/);
+  assert.match(js, /const stamp = poll\.finishedAt \|\| poll\.startedAt;/);
+  assert.match(js, /\$\('statLastSweep'\)\.textContent = poll\s*\?/);
+  assert.match(js, /fullTime\(poll\.status === 'running' \? poll\.startedAt : poll\.finishedAt \|\| poll\.startedAt\)/);
+  assert.doesNotMatch(js, /\$\('statPages'\)/);
 });

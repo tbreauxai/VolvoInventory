@@ -2,14 +2,14 @@ name: Daily Giles inventory pull
 
 on:
   schedule:
-    # 05:00-08:00 UTC; scripts/daily-giles-pull.js pulls at 00:00 and 01:00 Central Time (through
-    # daylight saving time) and checks at 02:00 Central Time that today's Giles sweep succeeded,
-    # so a missed retry still fails the workflow and opens the alert issue.
-    - cron: '0 5,6,7,8 * * *'
+    # 05:17-08:17 UTC; scripts/daily-giles-pull.js pulls whenever today's Central Time
+    # (America/Chicago) Giles sweep has not succeeded yet, so a run GitHub delivers late still
+    # catches up instead of skipping. A failed sweep opens the alert issue.
+    - cron: '17 5,6,7,8 * * *'
   workflow_dispatch:
     inputs:
       force:
-        description: Run even outside the midnight Central Time window
+        description: Run even when today's Giles sweep already succeeded
         type: boolean
         default: false
 
@@ -30,7 +30,7 @@ jobs:
           FORCE_PULL: ${{ inputs.force }}
           GILES_PULL_RESULT_FILE: ${{ runner.temp }}/giles-pull-result.json
         run: node scripts/daily-giles-pull.js
-      - name: Alert on failed final sweep
+      - name: Alert on failed Giles sweep
         if: failure()
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

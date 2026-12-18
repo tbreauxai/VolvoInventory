@@ -352,7 +352,9 @@ function renderSummary() {
 
   $('statVehicles').textContent = health ? numberFmt.format(health.stats.vehicles) : '—';
   $('statSnapshots').textContent = health ? numberFmt.format(health.stats.snapshots) : '—';
-  $('statPages').textContent = poll?.pagesFetched != null ? `${poll.pagesFetched} pages` : '—';
+  $('statLastSweep').textContent = poll
+    ? fullTime(poll.status === 'running' ? poll.startedAt : poll.finishedAt || poll.startedAt)
+    : '—';
   $('statStatus').textContent = poll
     ? poll.status === 'ok'
       ? 'Healthy'

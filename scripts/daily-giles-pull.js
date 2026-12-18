@@ -1,12 +1,13 @@
 #!/usr/bin/env node
 // Starts the daily Giles sweep on the hosted dashboard.
 //
-// GitHub Actions calls this at 05:00, 06:00, 07:00 and 08:00 UTC. Depending on daylight saving
-// time, runs land at 00:00 and 01:00 Central Time: this script pulls during that window, skips
-// when a sweep already succeeded today (so the second hour is a no-op unless the midnight run
-// failed), and waits for the new poll to finish so a failed sweep fails the Action. The run at
-// 02:00 Central Time only checks that today's poll succeeded, so a missed retry still alerts.
-// Only the home store is pulled; Baton Rouge and Bergeron remain manual browser captures.
+// GitHub Actions calls this at 05:17, 06:17, 07:17 and 08:17 UTC. Depending on daylight saving
+// time, those runs land around midnight and 01:00 Central Time, but GitHub can deliver scheduled
+// runs hours late or drop a slot. The script therefore does not require an exact hour: every run
+// checks /api/health?site=giles, skips once today's sweep succeeded, and otherwise starts a sweep
+// and waits for the new poll to finish. A late run catches up instead of skipping, and a failed
+// sweep fails the Action. Only the home store is pulled; Baton Rouge and Bergeron remain manual
+// browser captures.
 
 import fs from 'node:fs';
 import { pathToFileURL } from 'node:url';
@@ -15,7 +16,6 @@ export const TIME_ZONE = 'America/Chicago';
 export const SWEEP_URL = 'https://volvo-inventory.pages.dev/api/sweep?site=giles';
 export const HEALTH_URL = 'https://volvo-inventory.pages.dev/api/health?site=giles';
 export const RETRY_WINDOW_HOURS = [0, 1];
-export const VERIFY_LOCAL_HOUR = 2;
 const STALE_RUNNING_MS = 15 * 60 * 1000;
 const DEFAULT_TIMEOUT_MS = 120000;
 const DEFAULT_POLL_INTERVAL_MS = 3000;
@@ -27,6 +27,7 @@ export function localParts(now, timeZone = TIME_ZONE) {
     month: '2-digit',
     day: '2-digit',
     hour: '2-digit',
+    minute: '2-digit',
     hourCycle: 'h23',
   }).formatToParts(new Date(now));
   const pick = (type) => parts.find((part) => part.type === type)?.value;
@@ -35,6 +36,7 @@ export function localParts(now, timeZone = TIME_ZONE) {
     month: pick('month'),
     day: pick('day'),
     hour: Number(pick('hour')),
+    minute: Number(pick('minute')),
   };
 }
 
@@ -45,6 +47,11 @@ export function localHour(now, timeZone = TIME_ZONE) {
 export function localDate(now, timeZone = TIME_ZONE) {
   const { year, month, day } = localParts(now, timeZone);
   return `${year}-${month}-${day}`;
+}
+
+export function localClock(now, timeZone = TIME_ZONE) {
+  const { hour, minute } = localParts(now, timeZone);
+  return `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`;
 }
 
 export function isLocalMidnight(now, timeZone = TIME_ZONE) {
@@ -105,27 +112,21 @@ export async function runMidnightPull({
   timeoutMs = DEFAULT_TIMEOUT_MS,
   sleepImpl = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
 } = {}) {
-  if (!force && !isPullWindow(now, timeZone)) {
-    if (localHour(now, timeZone) === VERIFY_LOCAL_HOUR) {
-      const health = await readHealth(fetchImpl, healthUrl);
-      if (sweepSucceededToday(health?.poll, now, timeZone)) {
-        return { ran: false, ok: true, reason: 'verified-today', poll: health.poll };
-      }
-      return {
-        ran: false,
-        ok: false,
-        reason: 'not-pulled-today',
-        poll: health?.poll ?? null,
-        error: health?.poll?.error ?? "today's Giles sweep has not succeeded",
-      };
-    }
-    return { ran: false, reason: 'outside-midnight-window' };
-  }
-
   if (!force) {
     const health = await readHealth(fetchImpl, healthUrl);
-    if (pulledToday(health?.poll, now, timeZone)) {
-      return { ran: false, reason: 'already-pulled-today', poll: health.poll };
+    const poll = health?.poll ?? null;
+    if (sweepSucceededToday(poll, now, timeZone)) {
+      return {
+        ran: false,
+        ok: true,
+        reason: isPullWindow(now, timeZone) ? 'already-pulled-today' : 'verified-today',
+        poll,
+      };
+    }
+    // A fresh running poll is already doing today's work; a failed poll or a sweep from
+    // yesterday lets this run retry or catch up, even when GitHub delivered it hours late.
+    if (poll && pulledToday(poll, now, timeZone)) {
+      return { ran: false, reason: 'already-pulled-today', poll };
     }
   }
 
