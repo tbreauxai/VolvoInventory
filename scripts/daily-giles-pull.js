@@ -123,9 +123,36 @@ export async function runMidnightPull({
         poll,
       };
     }
-    // A fresh running poll is already doing today's work; a failed poll or a sweep from
-    // yesterday lets this run retry or catch up, even when GitHub delivered it hours late.
+    // A fresh running poll may be another run's sweep. Wait for it so its failure still fails
+    // this run; a failed poll or a sweep from yesterday retries or catches up, even when
+    // GitHub delivered this run hours late.
     if (poll && pulledToday(poll, now, timeZone)) {
+      const runningId = Number(poll.id);
+      if (poll.status === 'running' && waitForResult && Number.isFinite(runningId) && runningId > 0) {
+        const finished = await waitForPoll({
+          fetchImpl,
+          healthUrl,
+          pollId: runningId,
+          sleepImpl,
+          pollIntervalMs,
+          timeoutMs,
+        });
+        if (finished) {
+          return {
+            ran: false,
+            ok: finished.status === 'ok',
+            reason: 'already-pulled-today',
+            poll: finished,
+          };
+        }
+        return {
+          ran: false,
+          ok: false,
+          reason: 'already-pulled-today',
+          poll,
+          error: 'sweep did not finish before the timeout',
+        };
+      }
       return { ran: false, reason: 'already-pulled-today', poll };
     }
   }

@@ -36,3 +36,8 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GILES_PULL_RESULT_FILE: ${{ runner.temp }}/giles-pull-result.json
         run: node scripts/alert-giles-failure.js
+      - name: Close recovered Giles alert
+        if: success()
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: node scripts/alert-giles-failure.js --resolve

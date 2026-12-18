@@ -19,6 +19,7 @@ import {
 import {
   buildAlertIssue,
   readPullResult,
+  resolveRecoveredAlert,
   runAlert,
 } from '../scripts/alert-giles-failure.js';
 
@@ -74,6 +75,15 @@ test('pulledToday stops duplicate sweeps and allows a retry after a failure', ()
   assert.equal(
     pulledToday({ status: 'running', startedAt: '2026-01-15T06:30:00Z' }, now),
     false,
+  );
+  // 05:59 UTC is 23:59 CST on Jan 14; midnight starts the new local day.
+  assert.equal(
+    pulledToday({ status: 'ok', startedAt: '2026-01-15T05:59:00Z' }, '2026-01-15T06:00:00Z'),
+    false,
+  );
+  assert.equal(
+    pulledToday({ status: 'ok', startedAt: '2026-01-15T06:00:30Z' }, '2026-01-15T06:00:00Z'),
+    true,
   );
 });
 
@@ -151,6 +161,46 @@ test('a delayed scheduled run catches up when today has no successful Giles swee
   assert.equal(result.poll.vehiclesSeen, 90);
   assert.equal(calls.filter((call) => call.init?.method === 'POST').length, 1);
   assert.equal(calls.find((call) => call.init?.method === 'POST').url, SWEEP_URL);
+});
+
+test('midnight pull waits for a fresh running poll instead of skipping its result', async () => {
+  let healthCalls = 0;
+  const calls = [];
+  const fetchImpl = async (url, init) => {
+    calls.push({ url, init });
+    if (url === HEALTH_URL) {
+      healthCalls += 1;
+      if (healthCalls === 1) {
+        return jsonResponse({
+          poll: { id: 77, status: 'running', startedAt: '2026-01-15T06:50:00Z' },
+        });
+      }
+      return jsonResponse({
+        poll: {
+          id: 77,
+          status: 'failed',
+          startedAt: '2026-01-15T06:50:00Z',
+          finishedAt: '2026-01-15T06:55:00Z',
+          error: 'incomplete sweep',
+        },
+      });
+    }
+    throw new Error('should not start a second sweep');
+  };
+
+  const result = await runMidnightPull({
+    now: '2026-01-15T07:00:00Z',
+    fetchImpl,
+    sleepImpl: noSleep,
+    timeoutMs: 1000,
+  });
+  assert.equal(result.ran, false);
+  assert.equal(result.ok, false);
+  assert.equal(result.reason, 'already-pulled-today');
+  assert.equal(result.poll.id, 77);
+  assert.equal(result.poll.status, 'failed');
+  assert.equal(healthCalls, 2);
+  assert.equal(calls.filter((call) => call.init?.method === 'POST').length, 0);
 });
 
 test('midnight pull starts only the Giles sweep and waits for its result', async () => {
@@ -339,7 +389,7 @@ test('a failed scheduled sweep alerts immediately, including a delayed or midnig
   );
 });
 
-test('alert still fires when the final sweep timed out with a fresh running poll', async () => {
+test('alert still fires when a sweep times out with a fresh running poll', async () => {
   const calls = [];
   const fetchImpl = async (url, init) => {
     calls.push({ url, init });
@@ -365,7 +415,8 @@ test('alert still fires when the final sweep timed out with a fresh running poll
   assert.equal(calls.filter((call) => call.init?.method === 'POST').length, 1);
 });
 
-test('alert opens one issue for a final scheduled failure with the poll error and run link', async () => {
+test('alert opens one issue for a failed scheduled run with the poll error and run link', async () => {
+  // Same issue body and dedupe path used by every failed scheduled run.
   const calls = [];
   const fetchImpl = async (url, init) => {
     calls.push({ url, init });
@@ -469,6 +520,77 @@ test('alert sends for a manual failure when health is down and skips an open dup
   assert.equal(duplicate.sent, false);
   assert.equal(duplicate.reason, 'already-open');
   assert.equal(duplicateCalls.filter((call) => call.init?.method === 'POST').length, 0);
+});
+
+test('a later successful run closes the open alert issue for today', async () => {
+  const calls = [];
+  const fetchImpl = async (url, init) => {
+    calls.push({ url, init });
+    if (url === HEALTH_URL) {
+      return jsonResponse({
+        poll: {
+          id: 103,
+          status: 'ok',
+          startedAt: '2026-01-15T07:05:00Z',
+          finishedAt: '2026-01-15T07:05:10Z',
+        },
+      });
+    }
+    if (init?.method === 'PATCH') {
+      return jsonResponse({ number: 46, state: 'closed', state_reason: 'completed' });
+    }
+    return jsonResponse([
+      { number: 46, title: 'Giles midnight sweep failed — 2026-01-15' },
+      { number: 45, title: 'Giles midnight sweep failed — 2026-01-14' },
+    ]);
+  };
+  const result = await resolveRecoveredAlert({
+    now: '2026-01-15T07:06:00Z',
+    token: 'test-token',
+    repo: 'tbreauxai/VolvoInventory',
+    fetchImpl,
+  });
+  assert.equal(result.resolved, true);
+  assert.equal(result.issue.number, 46);
+  assert.equal(calls.length, 3);
+  assert.equal(calls[0].url, HEALTH_URL);
+  assert.equal(
+    calls[1].url,
+    'https://api.github.com/repos/tbreauxai/VolvoInventory/issues?state=open&per_page=100',
+  );
+  assert.equal(calls[2].url, 'https://api.github.com/repos/tbreauxai/VolvoInventory/issues/46');
+  assert.equal(calls[2].init.method, 'PATCH');
+  assert.equal(calls[2].init.headers.Authorization, 'Bearer test-token');
+  assert.deepEqual(JSON.parse(calls[2].init.body), {
+    state: 'closed',
+    state_reason: 'completed',
+  });
+
+  const noIssue = await resolveRecoveredAlert({
+    now: '2026-01-15T07:06:00Z',
+    token: 'test-token',
+    repo: 'tbreauxai/VolvoInventory',
+    fetchImpl: async (url) =>
+      url === HEALTH_URL
+        ? jsonResponse({ poll: { id: 103, status: 'ok', startedAt: '2026-01-15T07:05:00Z' } })
+        : jsonResponse([]),
+  });
+  assert.equal(noIssue.resolved, false);
+  assert.equal(noIssue.reason, 'no-open-issue');
+
+  const notRecovered = await resolveRecoveredAlert({
+    now: '2026-01-15T07:06:00Z',
+    token: 'test-token',
+    repo: 'tbreauxai/VolvoInventory',
+    fetchImpl: async () =>
+      jsonResponse({ poll: { id: 102, status: 'failed', startedAt: '2026-01-15T07:00:00Z' } }),
+  });
+  assert.equal(notRecovered.resolved, false);
+  assert.equal(notRecovered.reason, 'not-recovered');
+
+  const missing = await resolveRecoveredAlert({ now: '2026-01-15T07:06:00Z' });
+  assert.equal(missing.resolved, false);
+  assert.equal(missing.reason, 'missing-token');
 });
 
 test('alert reports GitHub API errors and missing credentials', async () => {
@@ -628,6 +750,8 @@ test('workflow runs the four UTC hours, calls the script, and never touches comp
   assert.match(workflow, /issues:\s*write/);
   assert.match(workflow, /if:\s*failure\(\)/);
   assert.match(workflow, /node scripts\/alert-giles-failure\.js/);
+  assert.match(workflow, /if: success\(\)/);
+  assert.match(workflow, /node scripts\/alert-giles-failure\.js --resolve/);
   assert.match(workflow, /GITHUB_TOKEN:\s*\$\{\{\s*secrets\.GITHUB_TOKEN\s*\}\}/);
   assert.match(workflow, /GILES_PULL_RESULT_FILE:/);
   assert.match(source, /https:\/\/volvo-inventory\.pages\.dev\/api\/sweep\?site=giles/);

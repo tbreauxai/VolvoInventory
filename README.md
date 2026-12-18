@@ -676,8 +676,8 @@ titled `Giles midnight sweep failed — YYYY-MM-DD`, assigned to the repository 
 (`tbreauxai`), with the poll error and a link to the failed run. GitHub sends the issue assignment
 and @mention to your normal notifications (email and the GitHub mobile app), so you do not have
 to watch the Actions tab. If an open issue for that date already exists, the workflow does not
-open a second one. A later retry can still succeed and update the dashboard; close the issue once
-the dashboard shows today's sweep as `ok`. The issue uses the workflow's built-in `GITHUB_TOKEN`
+open a second one. When a later run succeeds today, the workflow closes that issue automatically.
+The issue uses the workflow's built-in `GITHUB_TOKEN`
 (`issues: write`); no extra secret is needed. Turn on GitHub issue notifications if you have them
 off.
 

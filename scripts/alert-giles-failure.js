@@ -3,9 +3,9 @@
 //
 // Any failed scheduled run or manual workflow run opens one issue per Central Time date with
 // the poll error and the failed run link. GitHub can deliver only one scheduled run a day, so
-// waiting for a retry could hide a failure; the later retry still runs and a successful sweep
-// keeps the dashboard current. GitHub sends the owner the usual issue notification (email and
-// the GitHub mobile app), so nobody has to watch the Actions tab.
+// waiting for a retry could hide a failure. A later successful run closes today's open alert
+// issue again (--resolve). GitHub sends the owner the usual issue notification (email and the
+// GitHub mobile app), so nobody has to watch the Actions tab.
 
 import fs from 'node:fs';
 import { pathToFileURL } from 'node:url';
@@ -201,10 +201,73 @@ export async function runAlert({
   });
 }
 
+export async function resolveRecoveredAlert({
+  now = new Date(),
+  token = '',
+  repo = '',
+  apiUrl = 'https://api.github.com',
+  healthUrl = HEALTH_URL,
+  fetchImpl = (input, init) => fetch(input, init),
+  timeZone = TIME_ZONE,
+} = {}) {
+  if (!token) return { resolved: false, reason: 'missing-token' };
+  if (!repo) return { resolved: false, reason: 'missing-repository' };
+
+  const health = await readHealth(fetchImpl, healthUrl);
+  if (!sweepSucceededToday(health?.poll, now, timeZone)) {
+    return { resolved: false, reason: 'not-recovered', poll: health?.poll ?? null };
+  }
+  const title = `Giles midnight sweep failed — ${localDate(now, timeZone)}`;
+  const existing = await findOpenAlertIssue({ fetchImpl, token, repo, apiUrl, title });
+  if (!existing) return { resolved: false, reason: 'no-open-issue' };
+
+  const response = await githubRequest(
+    fetchImpl,
+    `${apiUrl}/repos/${repo}/issues/${existing.number}`,
+    { method: 'PATCH', token, body: { state: 'closed', state_reason: 'completed' } },
+  );
+  if (!response.ok) {
+    return {
+      resolved: false,
+      reason: 'github-error',
+      status: response.status,
+      error: response.error ?? response.data?.message ?? `GitHub API returned ${response.status}`,
+    };
+  }
+  return { resolved: true, issue: response.data ?? existing };
+}
+
 async function main() {
   const env = process.env;
   const repo = env.GITHUB_REPOSITORY || 'tbreauxai/VolvoInventory';
   const [repoOwner] = repo.split('/');
+  const apiUrl = env.GITHUB_API_URL || 'https://api.github.com';
+  if (process.argv.includes('--resolve')) {
+    const outcome = await resolveRecoveredAlert({
+      now: new Date(),
+      token: env.GITHUB_TOKEN,
+      repo,
+      apiUrl,
+    });
+    if (outcome.resolved) {
+      console.log(`[giles-alert] closed issue #${outcome.issue?.number ?? '?'}`);
+      return;
+    }
+    if (outcome.reason === 'no-open-issue' || outcome.reason === 'not-recovered') {
+      console.log(`[giles-alert] no issue to close: ${outcome.reason}`);
+      return;
+    }
+    console.error(
+      '[giles-alert] recovery close failed',
+      JSON.stringify({
+        reason: outcome.reason,
+        status: outcome.status ?? null,
+        error: outcome.error ?? null,
+      }),
+    );
+    process.exitCode = 1;
+    return;
+  }
   const runUrl =
     env.GITHUB_RUN_ID && env.GITHUB_SERVER_URL
       ? `${env.GITHUB_SERVER_URL}/${repo}/actions/runs/${env.GITHUB_RUN_ID}`
@@ -216,7 +279,7 @@ async function main() {
     token: env.GITHUB_TOKEN,
     repo,
     owner: env.GITHUB_REPOSITORY_OWNER || repoOwner,
-    apiUrl: env.GITHUB_API_URL || 'https://api.github.com',
+    apiUrl,
     runUrl,
     resultFile: env.GILES_PULL_RESULT_FILE,
   });
