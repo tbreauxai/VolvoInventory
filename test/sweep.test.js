@@ -3,7 +3,9 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
+import { runD1Sweep, startD1Poll } from '../cloudflare/sweep.js';
 import { InventorySweeper, verifyPagination } from '../src/sweep.js';
 import {
   BASE,
@@ -889,4 +891,315 @@ test('verify reports expectedCount drift without failing valid pagination', asyn
   } finally {
     cleanDir(dir);
   }
+});
+
+test('a short pagination page is retried and then completes the sweep', async () => {
+  const page2 = `${START}?start=2`;
+  const page3 = `${START}?start=4`;
+  const vehicles = Array.from({ length: 6 }, (_, index) => makeVehicle(index));
+  const context = setup({
+    [START]: embeddedPage(vehicles.slice(0, 2), { totalCount: 6, pageSize: 2, nextUrl: page2 }),
+    [page2]: embeddedPage(vehicles.slice(2, 4), {
+      totalCount: 6,
+      pageSize: 2,
+      pageStart: 2,
+      nextUrl: page3,
+    }),
+    [page3]: embeddedPage(vehicles.slice(4, 6), {
+      totalCount: 6,
+      pageSize: 2,
+      pageStart: 4,
+    }),
+  });
+  const originalGet = context.client.get.bind(context.client);
+  let page3Calls = 0;
+  context.client.get = async (url, options) => {
+    if (url === page3) {
+      page3Calls += 1;
+      if (page3Calls === 1) {
+        return {
+          status: 200,
+          headers: { 'content-type': 'text/html' },
+          body: embeddedPage([vehicles[4]], { totalCount: 6, pageSize: 2, pageStart: 4 }),
+          url,
+          fetchedAt: new Date().toISOString(),
+          contentType: 'text/html',
+        };
+      }
+    }
+    return originalGet(url, options);
+  };
+
+  try {
+    const result = await context.sweeper.run({ trigger: 'test' });
+    assert.equal(result.ok, true);
+    assert.equal(result.total, 6);
+    assert.equal(result.pagesFetched, 3);
+    assert.equal(page3Calls, 2);
+    const poll = context.db.latestPoll();
+    assert.equal(poll.status, 'ok');
+    const pageEntry = poll.notes.pages.find((page) => page.url === page3);
+    assert.ok(pageEntry);
+    assert.equal(pageEntry.attempts, 2);
+    assert.equal(pageEntry.status, 200);
+  } finally {
+    teardown(context);
+  }
+});
+
+test('a sweep that exhausts page retries fails with cause diagnostics', async () => {
+  const page2 = `${START}?start=4`;
+  const page3 = `${START}?start=8`;
+  const vehicles = Array.from({ length: 12 }, (_, index) => makeVehicle(index));
+  const context = setup({
+    [START]: embeddedPage(vehicles.slice(0, 4), { totalCount: 12, pageSize: 4, nextUrl: page2 }),
+    [page2]: embeddedPage(vehicles.slice(4, 8), {
+      totalCount: 12,
+      pageSize: 4,
+      pageStart: 4,
+      nextUrl: page3,
+    }),
+    [page3]: embeddedPage(vehicles.slice(8, 12), {
+      totalCount: 12,
+      pageSize: 4,
+      pageStart: 8,
+    }),
+  });
+  try {
+    assert.equal((await context.sweeper.run({ trigger: 'test' })).ok, true);
+
+    context.client.pages[START] = embeddedPage(vehicles.slice(0, 4), {
+      totalCount: 12,
+      pageSize: 4,
+      nextUrl: page2,
+    });
+    context.client.pages[page2] = embeddedPage([], {
+      totalCount: 12,
+      pageSize: 4,
+      pageStart: 4,
+    });
+    delete context.client.pages[page3];
+
+    const originalGet = context.client.get.bind(context.client);
+    let page2Calls = 0;
+    context.client.get = async (url, options) => {
+      if (url === page2) page2Calls += 1;
+      return originalGet(url, options);
+    };
+
+    const result = await context.sweeper.run({ trigger: 'test' });
+    assert.equal(result.ok, false);
+    assert.equal(page2Calls, 3);
+    assert.equal(result.total, 4);
+    assert.equal(result.previousCount, 12);
+    assert.match(result.reason, /below 70% of previous count/);
+    assert.match(result.reason, /incomplete sweep/);
+    assert.match(result.reason, /pagination shortfall/);
+    assert.match(result.reason, /pages expected\/fetched: all 3 expected, 2 fetched/);
+    assert.match(result.reason, /last page .*start=4 \(HTTP 200, 0 vehicles, 3 attempt\(s\)\)/);
+    assert.match(result.reason, /first error \[all, EmptyPage, HTTP 200\]/);
+    assert.match(result.message, /no removals processed/);
+    assert.match(result.message, /cause: pages expected\/fetched/);
+    assert.equal(result.diagnostics.sources[0].pagesExpected, 3);
+    assert.equal(result.diagnostics.sources[0].pagesFetched, 2);
+    assert.equal(result.diagnostics.lastPageAttempted.url, page2);
+    assert.equal(result.diagnostics.lastPageAttempted.status, 200);
+    assert.equal(result.diagnostics.lastPageAttempted.attempts, 3);
+    assert.equal(result.diagnostics.firstError.kind, 'EmptyPage');
+    assert.equal(result.diagnostics.firstError.status, 200);
+    assert.equal(result.errors.find((error) => error.kind === 'EmptyPage')?.status, 200);
+
+    const poll = context.db.latestPoll();
+    assert.equal(poll.status, 'failed');
+    assert.match(poll.error, /pages expected\/fetched: all 3 expected, 2 fetched/);
+    assert.equal(poll.notes.diagnostics.lastPageAttempted.url, page2);
+    assert.equal(poll.notes.diagnostics.firstError.kind, 'EmptyPage');
+    const events = context.db.listEvents({ limit: 50 });
+    assert.equal(events.filter((event) => event.type === 'REMOVED_OR_SOLD').length, 0);
+    const failed = events.find((event) => event.type === 'SCRAPE_FAILED');
+    assert.ok(failed);
+    assert.match(failed.message, /cause: pages expected\/fetched/);
+    assert.equal(
+      context.db.getAllVehicles().filter((vehicle) => vehicle.removedAt).length,
+      0,
+    );
+  } finally {
+    teardown(context);
+  }
+});
+
+class D1Shim {
+  constructor(db) {
+    this.db = db;
+  }
+
+  prepare(sql) {
+    const statement = this.db.prepare(sql);
+    const all = (params) => ({ results: statement.all(...params) });
+    const first = (params) => statement.get(...params) ?? null;
+    const run = (params) => {
+      const info = statement.run(...params);
+      return {
+        success: true,
+        meta: { changes: Number(info.changes), last_row_id: Number(info.lastInsertRowid) },
+      };
+    };
+    return {
+      all: (...params) => all(params),
+      first: (...params) => first(params),
+      run: (...params) => run(params),
+      bind: (...params) => ({
+        all: () => all(params),
+        first: () => first(params),
+        run: () => run(params),
+      }),
+    };
+  }
+}
+
+function d1Fixture() {
+  const sqlite = new DatabaseSync(':memory:');
+  sqlite.exec(fs.readFileSync(path.resolve('cloudflare/schema.sql'), 'utf8'));
+  return { sqlite, db: new D1Shim(sqlite) };
+}
+
+function d1Config() {
+  const dir = tempDir();
+  const config = testConfig(dir);
+  cleanDir(dir);
+  config.crawl.minDelayMs = 0;
+  config.crawl.jitterMs = 0;
+  config.crawl.robots.enforce = false;
+  config.crawl.pagination.pageRetryDelayMs = 0;
+  return config;
+}
+
+test('D1 sweep retries a failed page fetch and then completes', async () => {
+  const { sqlite, db } = d1Fixture();
+  const vehicles = Array.from({ length: 6 }, (_, index) => makeVehicle(index));
+  const page2 = `${START}?start=2`;
+  const page3 = `${START}?start=4`;
+  const pages = {
+    [START]: embeddedPage(vehicles.slice(0, 2), { totalCount: 6, pageSize: 2, nextUrl: page2 }),
+    [page2]: embeddedPage(vehicles.slice(2, 4), {
+      totalCount: 6,
+      pageSize: 2,
+      pageStart: 2,
+      nextUrl: page3,
+    }),
+    [page3]: embeddedPage(vehicles.slice(4, 6), {
+      totalCount: 6,
+      pageSize: 2,
+      pageStart: 4,
+    }),
+  };
+  let page2Fetches = 0;
+  const fetchImpl = async (url) => {
+    if (url === page2) {
+      page2Fetches += 1;
+      if (page2Fetches === 1) {
+        return new Response('<html><body>temporarily unavailable</body></html>', {
+          status: 403,
+          headers: { 'content-type': 'text/html' },
+        });
+      }
+    }
+    const body = pages[url];
+    if (!body) {
+      return new Response('not found', {
+        status: 404,
+        headers: { 'content-type': 'text/plain' },
+      });
+    }
+    return new Response(body, { status: 200, headers: { 'content-type': 'text/html' } });
+  };
+  const pollId = await startD1Poll(db, { trigger: 'test', siteId: 'giles' });
+  const result = await runD1Sweep({
+    db,
+    pollId,
+    siteId: 'giles',
+    configOverride: d1Config(),
+    fetchImpl,
+  });
+  assert.equal(result.ok, true, JSON.stringify(result));
+  assert.equal(result.total, 6);
+  assert.equal(result.pagesFetched, 3);
+  assert.equal(page2Fetches, 2);
+  const poll = sqlite
+    .prepare('SELECT status, vehicles_seen, pages_fetched FROM polls WHERE id = ?')
+    .get(pollId);
+  assert.equal(poll.status, 'ok');
+  assert.equal(poll.vehicles_seen, 6);
+  assert.equal(poll.pages_fetched, 3);
+});
+
+test('D1 sweep exhausts page retries and records the failure cause', async () => {
+  const { sqlite, db } = d1Fixture();
+  sqlite
+    .prepare(
+      "INSERT INTO polls (site_id, trigger, started_at, finished_at, status, vehicles_seen) VALUES ('giles', 'test', '2026-12-18T00:00:00.000Z', '2026-12-18T00:00:01.000Z', 'ok', 6)",
+    )
+    .run();
+  const vehicles = Array.from({ length: 2 }, (_, index) => makeVehicle(index));
+  const page2 = `${START}?start=2`;
+  const page1 = embeddedPage(vehicles, { totalCount: 6, pageSize: 2, nextUrl: page2 });
+  let page2Fetches = 0;
+  const fetchImpl = async (url) => {
+    if (url === page2) {
+      page2Fetches += 1;
+      return new Response('<!doctype html><html><body>temporarily empty</body></html>', {
+        status: 200,
+        headers: { 'content-type': 'text/html' },
+      });
+    }
+    if (url === START) {
+      return new Response(page1, { status: 200, headers: { 'content-type': 'text/html' } });
+    }
+    return new Response('not found', {
+      status: 404,
+      headers: { 'content-type': 'text/plain' },
+    });
+  };
+  const pollId = await startD1Poll(db, { trigger: 'test', siteId: 'giles' });
+  const result = await runD1Sweep({
+    db,
+    pollId,
+    siteId: 'giles',
+    configOverride: d1Config(),
+    fetchImpl,
+  });
+  assert.equal(result.ok, false);
+  assert.equal(page2Fetches, 3);
+  const poll = sqlite
+    .prepare('SELECT status, vehicles_seen, previous_count, error, notes_json FROM polls WHERE id = ?')
+    .get(pollId);
+  assert.equal(poll.status, 'failed');
+  assert.equal(poll.vehicles_seen, 2);
+  assert.equal(poll.previous_count, 6);
+  assert.match(poll.error, /below 70% of previous count/);
+  assert.match(poll.error, /pages expected\/fetched: all 3 expected, 2 fetched/);
+  assert.match(
+    poll.error,
+    /last page https:\/\/www\.gilesvolvocars\.com\/all-inventory\/index\.htm\?start=2 \(HTTP 200, 0 vehicles, 3 attempt\(s\)\)/,
+  );
+  assert.match(poll.error, /first error \[all, EmptyPage, HTTP 200\]/);
+  assert.match(result.message, /cause: pages expected\/fetched/);
+  const notes = JSON.parse(poll.notes_json);
+  assert.equal(notes.diagnostics.sources[0].pagesExpected, 3);
+  assert.equal(notes.diagnostics.lastPageAttempted.url, page2);
+  assert.equal(notes.diagnostics.lastPageAttempted.status, 200);
+  assert.equal(notes.diagnostics.lastPageAttempted.attempts, 3);
+  assert.equal(notes.diagnostics.firstError.kind, 'EmptyPage');
+  const removed = sqlite
+    .prepare(
+      "SELECT COUNT(*) AS count FROM events WHERE site_id = 'giles' AND type = 'REMOVED_OR_SOLD'",
+    )
+    .get();
+  assert.equal(removed.count, 0);
+  const failedEvent = sqlite
+    .prepare("SELECT message FROM events WHERE site_id = 'giles' AND type = 'SCRAPE_FAILED'")
+    .get();
+  assert.ok(failedEvent);
+  assert.match(failedEvent.message, /no removals processed/);
+  assert.match(failedEvent.message, /cause: pages expected\/fetched/);
 });

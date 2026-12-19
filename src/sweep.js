@@ -1,13 +1,42 @@
 import { baselineResetEvent, computeChanges, scrapeFailedEvent } from './diff.js';
 import { extractPage } from './extract.js';
 import { saveRawPage } from './raw.js';
-import { nowIso, sha256 } from './util.js';
+import { nowIso, sha256, sleep } from './util.js';
+
+function expectedPageVehicles(page, pageNumber, totalCount, pageSize) {
+  const advertisedTotal = Number(page.pageInfo?.totalCount ?? totalCount);
+  const advertisedPageSize = Number(page.pageInfo?.pageSize ?? pageSize);
+  if (!(advertisedTotal > 0) || !(advertisedPageSize > 0)) return null;
+  const pageStart = page.pageInfo?.pageStart ?? (pageNumber - 1) * advertisedPageSize;
+  return Math.min(advertisedPageSize, Math.max(0, advertisedTotal - pageStart));
+}
 
 // Walks a source's pagination front to back, yielding each parsed page or a fetch/extract
-// failure. The caller owns storage and the failure policy. The walk stops on an empty page,
-// a repeated page, or the page cap, reporting links still waiting in `done.pending`.
-export async function* walkSourcePages({ config, client, source, purpose, extractImpl = extractPage }) {
-  const limit = config.crawl.pagination.maxPagesPerSource || 12;
+// failure. A page that comes back empty, shorter than its advertised slice, or fails to
+// load is retried up to crawl.pagination.pageRetries times (capped at 5) before the sweep
+// treats the page as failed, so one transient bad response cannot truncate the walk.
+// The caller owns storage and the failure policy. The walk stops on an empty page, a
+// repeated page, or the page cap, reporting links still waiting in `done.pending`.
+export async function* walkSourcePages({
+  config,
+  client,
+  source,
+  purpose,
+  extractImpl = extractPage,
+  sleepImpl = sleep,
+}) {
+  const pagination = config.crawl.pagination || {};
+  const limit = pagination.maxPagesPerSource || 12;
+  const configuredRetries = Number(pagination.pageRetries);
+  const pageRetries =
+    Number.isFinite(configuredRetries) && configuredRetries >= 0
+      ? Math.min(Math.floor(configuredRetries), 5)
+      : 2;
+  const configuredRetryDelay = Number(pagination.pageRetryDelayMs);
+  const retryDelayMs =
+    Number.isFinite(configuredRetryDelay) && configuredRetryDelay >= 0
+      ? configuredRetryDelay
+      : 1500;
   const sourcePath = new URL(source.startUrl).pathname;
   const queue = [source.startUrl];
   const visited = new Set();
@@ -16,7 +45,7 @@ export async function* walkSourcePages({ config, client, source, purpose, extrac
   let totalCount = null;
   let pageSize = null;
 
-  const failure = (stage, url, error) => ({
+  const failure = (stage, url, error, extra = {}) => ({
     type: 'error',
     stage,
     url,
@@ -25,6 +54,7 @@ export async function* walkSourcePages({ config, client, source, purpose, extrac
     totalCount,
     pageSize,
     uniqueVins: seenVins.size,
+    ...extra,
   });
 
   while (queue.length && pageNumber < limit) {
@@ -33,21 +63,52 @@ export async function* walkSourcePages({ config, client, source, purpose, extrac
     visited.add(url);
     pageNumber += 1;
 
-    let res;
-    try {
-      res = await client.get(url, {
-        purpose: typeof purpose === 'function' ? purpose(pageNumber) : purpose,
-      });
-    } catch (error) {
-      yield failure('fetch', url, error);
-      return;
+    let res = null;
+    let page = null;
+    let lastFailure = null;
+    let attempts = 0;
+
+    for (let attempt = 1; attempt <= pageRetries + 1; attempt += 1) {
+      attempts = attempt;
+      lastFailure = null;
+      res = null;
+      page = null;
+
+      try {
+        res = await client.get(url, {
+          purpose: typeof purpose === 'function' ? purpose(pageNumber) : purpose,
+        });
+      } catch (error) {
+        lastFailure = { stage: 'fetch', error, status: error?.status ?? null };
+        if (error?.name === 'GuardError' || attempt > pageRetries) break;
+        const wait = Math.max(retryDelayMs, Number(error?.retryAfterMs) || 0);
+        if (wait > 0) await sleepImpl(wait);
+        continue;
+      }
+
+      try {
+        page = extractImpl(res.body, res.url, config);
+      } catch (error) {
+        lastFailure = { stage: 'extract', error, status: res.status ?? null };
+        if (attempt > pageRetries) break;
+        if (retryDelayMs > 0) await sleepImpl(retryDelayMs);
+        continue;
+      }
+
+      const vehicles = page.vehicles || [];
+      const expected = expectedPageVehicles(page, pageNumber, totalCount, pageSize);
+      const short =
+        vehicles.length === 0 || (expected != null && expected > 0 && vehicles.length < expected);
+      if (!short || attempt > pageRetries) break;
+      if (retryDelayMs > 0) await sleepImpl(retryDelayMs);
     }
 
-    let page;
-    try {
-      page = extractImpl(res.body, res.url, config);
-    } catch (error) {
-      yield failure('extract', res.url, error);
+    if (!page) {
+      const error = lastFailure?.error ?? new Error('Page fetch failed');
+      yield failure(lastFailure?.stage || 'fetch', url, error, {
+        attempts,
+        status: lastFailure?.status ?? null,
+      });
       return;
     }
 
@@ -68,6 +129,8 @@ export async function* walkSourcePages({ config, client, source, purpose, extrac
       repeated,
       totalCount,
       pageSize,
+      attempts,
+      status: res.status ?? null,
     };
 
     if (repeated || page.vehicles.length === 0) break;
@@ -151,22 +214,117 @@ export function dominantLayer(pageReports) {
   return Object.entries(counts).sort((a, b) => b[1] - a[1])[0]?.[0] || null;
 }
 
+export function buildFailureDiagnostics({
+  sourceReports = [],
+  pageReports = [],
+  errors = [],
+  lastPageAttempted = null,
+} = {}) {
+  const sources = sourceReports.map((source) => {
+    const total = Number(source.totalCount);
+    const pageSize = Number(source.pageSize);
+    return {
+      id: source.id,
+      pagesExpected: total > 0 && pageSize > 0 ? Math.ceil(total / pageSize) : null,
+      pagesFetched: source.pages,
+      totalCount: source.totalCount ?? null,
+      uniqueVins: source.uniqueVins ?? null,
+      shortfall: Boolean(source.shortfall),
+    };
+  });
+  const lastReport = pageReports[pageReports.length - 1] || null;
+  const last =
+    lastPageAttempted ||
+    (lastReport
+      ? {
+          source: lastReport.source,
+          url: lastReport.url,
+          status: lastReport.status ?? null,
+          count: lastReport.count ?? 0,
+          attempts: lastReport.attempts ?? 1,
+        }
+      : null);
+  const first = errors[0] || null;
+  return {
+    sources,
+    lastPageAttempted: last
+      ? {
+          source: last.source ?? null,
+          url: last.url ?? null,
+          status: last.status ?? null,
+          count: last.count ?? 0,
+          attempts: last.attempts ?? 1,
+          ...(last.error ? { error: last.error } : {}),
+        }
+      : null,
+    firstError: first
+      ? {
+          source: first.source ?? null,
+          url: first.url ?? null,
+          kind: first.kind ?? null,
+          status: first.status ?? null,
+          message: first.message ?? null,
+        }
+      : null,
+  };
+}
+
+export function formatFailureDiagnostics(diagnostics) {
+  if (!diagnostics) return '';
+  const parts = [];
+  if (diagnostics.sources?.length) {
+    const pages = diagnostics.sources
+      .map((source) => {
+        const expected = source.pagesExpected == null ? '?' : source.pagesExpected;
+        return `${source.id} ${expected} expected, ${source.pagesFetched ?? 0} fetched`;
+      })
+      .join('; ');
+    parts.push(`pages expected/fetched: ${pages}`);
+  }
+  if (diagnostics.lastPageAttempted?.url) {
+    const last = diagnostics.lastPageAttempted;
+    parts.push(
+      `last page ${last.url} (HTTP ${last.status ?? 'n/a'}, ${last.count ?? 0} vehicles, ${
+        last.attempts ?? 1
+      } attempt(s))`,
+    );
+  }
+  if (diagnostics.firstError) {
+    const first = diagnostics.firstError;
+    const meta = [
+      first.source,
+      first.kind || 'error',
+      first.status != null ? `HTTP ${first.status}` : null,
+    ]
+      .filter(Boolean)
+      .join(', ');
+    parts.push(`first error [${meta}]: ${first.message}`);
+  }
+  return parts.join('; ');
+}
+
 export function buildFailureMessage({
   total,
   previousCount,
   threshold,
   errors,
+  diagnostics = null,
   breakerBypassed = false,
   fraction = 0.7,
 }) {
-  if (total === 0) return 'Scrape failed: 0 vehicles extracted — no removals processed';
-  if (!breakerBypassed && previousCount && threshold != null && total < threshold) {
-    return `Scrape failed: ${total} vehicles is below ${Math.round(
+  let message;
+  if (total === 0) {
+    message = 'Scrape failed: 0 vehicles extracted — no removals processed';
+  } else if (!breakerBypassed && previousCount && threshold != null && total < threshold) {
+    message = `Scrape failed: ${total} vehicles is below ${Math.round(
       fraction * 100,
     )}% of the previous ${previousCount} — no removals processed`;
+  } else {
+    const first = errors[0];
+    message = `Scrape failed: incomplete sweep${first ? ` (${first.kind || 'error'}: ${first.message})` : ''} — no removals processed`;
   }
-  const first = errors[0];
-  return `Scrape failed: incomplete sweep${first ? ` (${first.kind || 'error'}: ${first.message})` : ''} — no removals processed`;
+  const cause = formatFailureDiagnostics(diagnostics);
+  return cause ? `${message}; cause: ${cause}` : message;
 }
 
 export class InventorySweeper {
@@ -190,6 +348,7 @@ export class InventorySweeper {
     let pagesFetched = 0;
     let rawIndex = 0;
     let repeatedPages = 0;
+    let lastPageAttempted = null;
 
     try {
       for (const source of this.config.crawl.sources) {
@@ -214,11 +373,20 @@ export class InventorySweeper {
             sourceTotal = step.totalCount;
             sourcePageSize = step.pageSize;
             if (step.type === 'error') {
+              lastPageAttempted = {
+                source: source.id,
+                url: step.url,
+                status: step.status ?? null,
+                count: 0,
+                attempts: step.attempts ?? 1,
+                error: step.stage,
+              };
               sourceError = {
                 source: source.id,
                 url: step.url,
                 kind: step.stage === 'extract' ? 'ExtractError' : step.error.name || 'FetchError',
                 status: step.stage === 'extract' ? null : (step.error.status ?? null),
+                attempts: step.attempts ?? 1,
                 message: step.error.message,
               };
               errors.push(sourceError);
@@ -233,6 +401,13 @@ export class InventorySweeper {
           pageCount = pageNumber;
           sourceTotal = step.totalCount;
           sourcePageSize = step.pageSize;
+          lastPageAttempted = {
+            source: source.id,
+            url: res.url,
+            status: res.status ?? null,
+            count: parsed.vehicles.length,
+            attempts: step.attempts ?? 1,
+          };
           for (const vin of step.pageVins) sourceVins.add(vin);
 
           const fetchedAt = res.fetchedAt || nowIso();
@@ -275,6 +450,8 @@ export class InventorySweeper {
             pageInfo: parsed.pageInfo,
             nextUrls: parsed.nextUrls,
             repeated: step.repeated,
+            status: res.status ?? null,
+            attempts: step.attempts ?? 1,
           });
 
           if (parsed.invalidVin > 0) {
@@ -282,6 +459,7 @@ export class InventorySweeper {
               source: source.id,
               url: res.url,
               kind: 'InvalidVin',
+              status: res.status ?? null,
               message: `${parsed.invalidVin} inventory row(s) had an invalid VIN; refusing to process a partial identity set`,
             });
           }
@@ -293,6 +471,7 @@ export class InventorySweeper {
               source: source.id,
               url: res.url,
               kind: 'PaginationRepeated',
+              status: res.status ?? null,
               message: 'Pagination returned a page made only of already-seen VINs',
             });
           } else if (parsed.vehicles.length === 0) {
@@ -300,6 +479,7 @@ export class InventorySweeper {
               source: source.id,
               url: res.url,
               kind: pageNumber === 1 ? 'EmptyFirstPage' : 'EmptyPage',
+              status: res.status ?? null,
               message:
                 pageNumber === 1
                   ? 'Inventory page contained no vehicles; selectors or VIN source may have changed'
@@ -472,6 +652,11 @@ export class InventorySweeper {
       const extractionLayer = dominantLayer(pageReports);
       const durationMs = Date.now() - startedMs;
       const ok = reasons.length === 0;
+      const diagnostics = ok
+        ? null
+        : buildFailureDiagnostics({ sourceReports, pageReports, errors, lastPageAttempted });
+      const causeText = ok ? '' : formatFailureDiagnostics(diagnostics);
+      const reasonText = `${reasons.join('; ')}${causeText ? `; cause: ${causeText}` : ''}`;
 
       if (!ok) {
         const message = `${buildFailureMessage({
@@ -479,6 +664,7 @@ export class InventorySweeper {
           previousCount,
           threshold,
           errors,
+          diagnostics,
           breakerBypassed: recoveryApplied,
           fraction,
         })}${retryMinutes ? `; retrying in ${retryMinutes} min` : ''}`;
@@ -486,7 +672,7 @@ export class InventorySweeper {
           message,
           previousCount,
           vehiclesSeen: total,
-          reason: reasons.join('; '),
+          reason: reasonText,
           retryMinutes,
         });
 
@@ -501,8 +687,15 @@ export class InventorySweeper {
               pagesFetched,
               extractionLayer,
               pagination,
-              error: reasons.join('; '),
-              notes: { sources: sourceReports, pages: pageReports, errors, warnings, threshold },
+              error: reasonText,
+              notes: {
+                sources: sourceReports,
+                pages: pageReports,
+                errors,
+                warnings,
+                threshold,
+                diagnostics,
+              },
               durationMs,
             });
             failureRecord = this.db.recordScrapeFailure({ pollId, event });
@@ -522,8 +715,9 @@ export class InventorySweeper {
         return {
           ok: false,
           pollId,
-          reason: reasons.join('; '),
+          reason: reasonText,
           message,
+          diagnostics,
           total,
           previousCount,
           threshold,
@@ -650,6 +844,8 @@ export class InventorySweeper {
                 count: page.count,
                 overlap: page.overlap,
                 layer: page.layer,
+                status: page.status,
+                attempts: page.attempts,
               })),
               errors,
               warnings,
