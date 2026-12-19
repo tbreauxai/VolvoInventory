@@ -59,6 +59,8 @@ export const siteConfig = {
       "pageSizeFallback": 24,
       "nextCandidates": ["link[rel=\"next\"]", "a[rel=\"next\"]", "a[href*=\"start=\"]"],
       "maxPagesPerSource": 12,
+      "pageRetries": 2,
+      "pageRetryDelayMs": 1500,
       "stopOnRepeatedPage": true
     },
     "raw": {

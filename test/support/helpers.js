@@ -31,6 +31,12 @@ export function testConfig(dir, overrides = {}) {
   ];
   Object.assign(config.crawl, overrides.crawl || {});
   Object.assign(config.changes, overrides.changes || {});
+  if (
+    config.crawl.pagination &&
+    overrides.crawl?.pagination?.pageRetryDelayMs === undefined
+  ) {
+    config.crawl.pagination.pageRetryDelayMs = 0;
+  }
   return config;
 }
 

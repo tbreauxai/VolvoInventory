@@ -6,7 +6,14 @@ import { siteConfig } from './generated-config.js';
 import { computeChanges, scrapeFailedEvent } from '../src/diff.js';
 import { extractPageEmbeddedFast } from '../src/extract.js';
 import { PoliteClient } from '../src/http.js';
-import { buildFailureMessage, dominantLayer, mergeRecord, walkSourcePages } from '../src/sweep.js';
+import {
+  buildFailureDiagnostics,
+  buildFailureMessage,
+  dominantLayer,
+  formatFailureDiagnostics,
+  mergeRecord,
+  walkSourcePages,
+} from '../src/sweep.js';
 import { localDayKey, nowIso } from '../src/util.js';
 import { getSite, parseJson } from './lib.js';
 import { invalidateSiteReadModels } from './read-model.js';
@@ -34,6 +41,16 @@ export function buildWorkerConfig(override = null) {
     config.crawl.timeoutMs = Math.min(Number(config.crawl.timeoutMs) || 8000, 8000);
     config.crawl.maxAttempts = 1;
     config.crawl.maxRateLimitRetries = 0;
+    // Keep page retries bounded inside the Workers Free waitUntil wall-clock budget.
+    if (config.crawl.pagination) {
+      const retries = Number(config.crawl.pagination.pageRetries);
+      config.crawl.pagination.pageRetries = Number.isFinite(retries)
+        ? Math.min(Math.max(0, Math.floor(retries)), 2)
+        : 2;
+      const retryDelay = Number(config.crawl.pagination.pageRetryDelayMs);
+      config.crawl.pagination.pageRetryDelayMs =
+        Number.isFinite(retryDelay) && retryDelay >= 0 ? Math.min(retryDelay, 1000) : 1000;
+    }
   }
   return config;
 }
@@ -139,6 +156,7 @@ export async function runD1Sweep({
   const sourceVinSets = new Map();
   let pagesFetched = 0;
   let repeatedPages = 0;
+  let lastPageAttempted = null;
 
   try {
     for (const source of config.crawl.sources) {
@@ -164,11 +182,20 @@ export async function runD1Sweep({
           sourceTotal = step.totalCount;
           sourcePageSize = step.pageSize;
           if (step.type === 'error') {
+            lastPageAttempted = {
+              source: source.id,
+              url: step.url,
+              status: step.status ?? null,
+              count: 0,
+              attempts: step.attempts ?? 1,
+              error: step.stage,
+            };
             sourceError = {
               source: source.id,
               url: step.url,
               kind: step.stage === 'extract' ? 'ExtractError' : step.error.name || 'FetchError',
               status: step.stage === 'extract' ? null : (step.error.status ?? null),
+              attempts: step.attempts ?? 1,
               message: step.error.message,
             };
             errors.push(sourceError);
@@ -183,6 +210,13 @@ export async function runD1Sweep({
         pageCount = pageNumber;
         sourceTotal = step.totalCount;
         sourcePageSize = step.pageSize;
+        lastPageAttempted = {
+          source: source.id,
+          url: res.url,
+          status: res.status ?? null,
+          count: parsed.vehicles.length,
+          attempts: step.attempts ?? 1,
+        };
         for (const vin of step.pageVins) sourceVins.add(vin);
         pagesFetched += 1;
 
@@ -197,6 +231,8 @@ export async function runD1Sweep({
           pageInfo: parsed.pageInfo,
           nextUrls: parsed.nextUrls,
           repeated: step.repeated,
+          status: res.status ?? null,
+          attempts: step.attempts ?? 1,
         });
 
         if (parsed.invalidVin > 0) {
@@ -204,6 +240,7 @@ export async function runD1Sweep({
             source: source.id,
             url: res.url,
             kind: 'InvalidVin',
+            status: res.status ?? null,
             message: `${parsed.invalidVin} inventory row(s) had an invalid VIN; refusing to process a partial identity set`,
           });
         }
@@ -215,6 +252,7 @@ export async function runD1Sweep({
             source: source.id,
             url: res.url,
             kind: 'PaginationRepeated',
+            status: res.status ?? null,
             message: 'Pagination returned a page made only of already-seen VINs',
           });
         } else if (parsed.vehicles.length === 0) {
@@ -222,6 +260,7 @@ export async function runD1Sweep({
             source: source.id,
             url: res.url,
             kind: pageNumber === 1 ? 'EmptyFirstPage' : 'EmptyPage',
+            status: res.status ?? null,
             message:
               pageNumber === 1
                 ? 'Inventory page contained no vehicles; selectors or VIN source may have changed'
@@ -378,6 +417,12 @@ export async function runD1Sweep({
     const extractionLayer = dominantLayer(pageReports);
     const durationMs = Date.now() - startedMs;
     const finishedAt = nowIso();
+    const diagnostics =
+      reasons.length > 0
+        ? buildFailureDiagnostics({ sourceReports, pageReports, errors, lastPageAttempted })
+        : null;
+    const causeText = formatFailureDiagnostics(diagnostics);
+    const reasonText = `${reasons.join('; ')}${causeText ? `; cause: ${causeText}` : ''}`;
 
     if (reasons.length > 0) {
       const message = buildFailureMessage({
@@ -385,13 +430,14 @@ export async function runD1Sweep({
         previousCount,
         threshold,
         errors,
+        diagnostics,
         fraction,
       });
       const event = scrapeFailedEvent({
         message,
         previousCount,
         vehiclesSeen: total,
-        reason: reasons.join('; '),
+        reason: reasonText,
       });
 
       const stmts = [
@@ -410,8 +456,15 @@ export async function runD1Sweep({
             pagesFetched,
             extractionLayer,
             JSON.stringify(pagination),
-            reasons.join('; '),
-            JSON.stringify({ sources: sourceReports, pages: pageReports, errors, warnings, threshold }),
+            reasonText,
+            JSON.stringify({
+              sources: sourceReports,
+              pages: pageReports,
+              errors,
+              warnings,
+              threshold,
+              diagnostics,
+            }),
             durationMs,
             pollId,
           ),
@@ -435,7 +488,18 @@ export async function runD1Sweep({
       ];
       await execBatch(db, stmts);
       await invalidateSiteReadModels(db, siteId);
-      return { ok: false, pollId, reason: reasons.join('; '), total, pagesFetched, durationMs };
+      return {
+        ok: false,
+        pollId,
+        reason: reasonText,
+        message,
+        diagnostics,
+        total,
+        previousCount,
+        threshold,
+        pagesFetched,
+        durationMs,
+      };
     }
 
     const previous = await loadPreviousVehicles(db, siteId);
