@@ -352,9 +352,14 @@ function renderSummary() {
 
   $('statVehicles').textContent = health ? numberFmt.format(health.stats.vehicles) : '—';
   $('statSnapshots').textContent = health ? numberFmt.format(health.stats.snapshots) : '—';
-  $('statLastSweep').textContent = poll
-    ? fullTime(poll.status === 'running' ? poll.startedAt : poll.finishedAt || poll.startedAt)
-    : '—';
+  // A cached page shell can briefly lag behind this script. Do not let a missing element
+  // abort renderAll before the inventory tables and event feed are drawn.
+  const lastSweepStat = $('statLastSweep');
+  if (lastSweepStat) {
+    lastSweepStat.textContent = poll
+      ? fullTime(poll.status === 'running' ? poll.startedAt : poll.finishedAt || poll.startedAt)
+      : '—';
+  }
   $('statStatus').textContent = poll
     ? poll.status === 'ok'
       ? 'Healthy'
