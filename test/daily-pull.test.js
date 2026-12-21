@@ -768,7 +768,8 @@ test('dashboard shows the last sweep time in the Last sweep stat, not the page c
   assert.doesNotMatch(html, /id="statPages"/);
   assert.match(js, /api\(withSite\('\/api\/health'\)\)/);
   assert.match(js, /const stamp = poll\.finishedAt \|\| poll\.startedAt;/);
-  assert.match(js, /\$\('statLastSweep'\)\.textContent = poll\s*\?/);
+  assert.match(js, /const lastSweepStat = \$\('statLastSweep'\);/);
+  assert.match(js, /if \(lastSweepStat\) \{\s*lastSweepStat\.textContent = poll\s*\?/);
   assert.match(js, /fullTime\(poll\.status === 'running' \? poll\.startedAt : poll\.finishedAt \|\| poll\.startedAt\)/);
   assert.doesNotMatch(js, /\$\('statPages'\)/);
 });

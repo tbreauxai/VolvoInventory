@@ -17,14 +17,20 @@ async function openCache() {
 // Chrome refuses to serve a cached response that was itself a redirect to a navigation, and
 // Cloudflare Pages redirects '/' to '/dashboard'. Rebuild the saved shell as a plain 200
 // response so the offline copy is always usable.
-async function saveShell(response) {
-  if (!response || !response.ok) return false;
+async function buildShell(response) {
+  if (!response || !response.ok) return null;
   const body = await response.arrayBuffer();
   const headers = new Headers();
   headers.set('content-type', response.headers.get('content-type') || 'text/html; charset=utf-8');
+  return new Response(body, { status: 200, headers });
+}
+
+async function saveShell(response) {
+  const shell = await buildShell(response);
+  if (!shell) return null;
   const cache = await openCache();
-  await cache.put(SHELL_KEY, new Response(body, { status: 200, headers }));
-  return true;
+  await cache.put(SHELL_KEY, shell.clone());
+  return shell;
 }
 
 async function saveAsset(request, response) {
@@ -92,14 +98,28 @@ async function readCachedShell() {
 // with that fresh HTML. The saved shell is only served when the network fails.
 async function handleNavigation(request) {
   try {
-    const response = await fetch(new Request(request, { cache: 'no-store' }));
+    // A navigation request carries redirect mode "manual". Copying it without overriding
+    // that mode makes fetch('/') return an opaqueredirect response for the Pages 308 to
+    // /dashboard, so fresh HTML was ignored and the old cached shell was served forever.
+    // Force redirects to follow so an online navigation always refreshes the shell.
+    const response = await fetch(
+      new Request(request, { cache: 'no-store', redirect: 'follow' }),
+    );
     if (response.ok) {
+      let shell = null;
       try {
-        await saveShell(response.clone());
+        shell = await buildShell(response);
+      } catch {
+        shell = null;
+      }
+      if (!shell) return response;
+      try {
+        const cache = await openCache();
+        await cache.put(SHELL_KEY, shell.clone());
       } catch {
         // Serve the fresh network answer even when the cache write fails.
       }
-      return response;
+      return shell;
     }
     const cached = await readCachedShell();
     return cached || response;
